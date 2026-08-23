@@ -616,7 +616,7 @@ function ChatAgentsScreen({
             {modelInfo === null
               ? ''
               : curInfo === undefined
-              ? '⚠ unknown model id (checked live against api.mistral.ai)'
+              ? '⚠ unknown model id (checked live against api.eu.mistral.ai)'
               : `"${curId}" currently points to ${
                   curInfo.resolvedId ?? curId
                 }` +
@@ -699,7 +699,7 @@ function ChatAgentsScreen({
                 ? ` · tools ${curInfo.tools ? '✓' : '✗'}`
                 : '')
             : modelInfo !== null && curModelId.length > 0
-            ? '\n⚠ unknown model id (checked live against api.mistral.ai)'
+            ? '\n⚠ unknown model id (checked live against api.eu.mistral.ai)'
             : ''}
         </Text>
         <Text style={[local.subHead, {fontSize: 13 * scale}, styles.gapTop]}>
