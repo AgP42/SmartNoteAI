@@ -386,12 +386,19 @@ function ChatAgentsScreen({
     (transform: (cur: Agent[]) => Agent[]): void => {
       updateSettingsWith(s => {
         const cur = s.agents ?? [];
-        const safe = transform(cur).map(a =>
+        const merged = transform(cur);
+        const safe = merged.map(a =>
           a.name.trim().length > 0
             ? a
             : {...a, name: lastNames.current.get(a.id) ?? 'Agent'},
         );
-        setAgents(safe); // UI mirrors the merged truth
+        // UI mirrors the merged truth UNGUARDED (user bug 2026-08-23:
+        // mirroring `safe` resurrected the last letter on every keystroke
+        // — an emptied name field refilled itself and could never be
+        // cleared). The comment above always promised "the UI keeps the
+        // empty draft; the DISK always gets a real name": merged is the
+        // draft, safe is the disk.
+        setAgents(merged);
         return {agents: safe};
       })
         .then(ok => {
