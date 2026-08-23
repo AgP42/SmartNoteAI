@@ -1355,11 +1355,12 @@ export const autoTranscriptTick = async (
     // outage can never delete a live transcript. A doc lock survives as
     // a stub (removeDoc, spec S6).
     if (!stopRequested()) {
-      const sweepDocs = Object.keys((await loadStore()).docs).filter(
+      const sweepStore = await loadStore();
+      const sweepDocs = Object.keys(sweepStore.docs).filter(
         p => !tracked.has(p),
       );
       if (sweepDocs.length > 0) {
-        const evidence = await folderEvidenceBatch(sweepDocs);
+        const {evidence, dirFiles} = await folderEvidenceBatch(sweepDocs);
         for (const p of sweepDocs) {
           const ev = evidence.get(p) ?? 'no-proof';
           if (ev === 'present') {
@@ -1368,6 +1369,48 @@ export const autoTranscriptTick = async (
           }
           if (ev === 'no-proof') {
             continue; // hold the streak — never prune without proof
+          }
+          // Pre-publish audit 2026-08-23 (2 MAJOR, 3/3 each) — two ways
+          // this prune destroyed PAID data on a mere RENAME:
+          // (1) An Off doc has NO adoption path at all (excluded from
+          //     tracked, from Sync, and eph-reads skip relocation), so a
+          //     renamed Off notebook lost its transcript forever ~60 s
+          //     after the rename. Off is the user's standing decision:
+          //     its transcript is never auto-pruned. A deleted Off note
+          //     leaves a cosmetic row — Clear-able, and honest.
+          if (resolveAutoTarget(autoTargets, p)?.mode === 'off') {
+            ghostStreak.delete(p);
+            continue;
+          }
+          // (2) A renamed doc's NEW file needs a paid read before the
+          //     PAGEID/byte-identity adoption can retire the old row —
+          //     and 3 ticks (~60 s) routinely elapse before that read
+          //     (no key, render breaker, foreground yield…). Pruning the
+          //     donor first forfeited the FREE relocation and re-billed
+          //     the whole document. So: while the same folder holds any
+          //     file the store does not know, treat it as a possible
+          //     rename TARGET and hold. A real deletion in a folder of
+          //     known files prunes as before; a folder with never-synced
+          //     siblings keeps its ghost row (fail-safe: money over
+          //     cosmetics — the old pre-sweep behavior for exactly the
+          //     ambiguous case).
+          const dir = p.slice(0, p.lastIndexOf('/'));
+          const siblings = dirFiles.get(dir) ?? [];
+          const unaccounted = siblings.some(name => {
+            const full = `${dir}/${name}`;
+            return (
+              /\.(note|pdf)$/i.test(name) &&
+              sweepStore.docs[full] === undefined &&
+              !tracked.has(full)
+            );
+          });
+          if (unaccounted) {
+            console.log(
+              '[SmartNoteAI.auto]',
+              `${p.split('/').pop()}: gone, but an unknown sibling file ` +
+                'exists (possible rename target) → hold, no prune',
+            );
+            continue;
           }
           const n = (ghostStreak.get(p) ?? 0) + 1;
           if (n >= CONSEC_GHOST_TICKS) {

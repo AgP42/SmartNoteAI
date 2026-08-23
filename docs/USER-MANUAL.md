@@ -36,12 +36,13 @@ AGENTS are all available today.
 
 ## READ — one engine, three modes (v0.32)
 
-**One engine.** Every page is read by **Mistral OCR 4**; pages it is unsure
-about (drawings, schemas, messy writing) are automatically re-read by
-Ministral Vision, guided by your glossary. Each page's provenance shows
-which was used: "Mistral OCR" or "Mistral OCR + Vision". Cost ≈3.85€/1000
-pages (the bare-OCR price; the vision re-read of the few hard pages adds a
-little). **PDFs** use the same engine — the whole PDF in one call, correct
+**One engine.** Every note page is read in two steps: **Mistral OCR 4**
+first, then a **Ministral Vision** pass over the page image (guided by
+your glossary) — systematically, so drawings, schemas, tables and messy
+writing are always covered. Each page's provenance shows what produced
+its text: "Mistral OCR" or "Mistral OCR + Vision". All-in cost
+≈**4.4€/1000 note pages** (OCR ≈3.85 + Vision ≈0.55, EU regional
+pricing included). **PDFs** use the same engine — the whole PDF in one call, correct
 reading order on any layout. Handwritten annotations on a PDF **are**
 captured: annotated pages get a Vision read with your ink composited, and
 are re-checked automatically when you write on them again.
@@ -59,7 +60,8 @@ Set a folder's mode and its notes inherit it (a note's own mode wins). The
 to Auto or Manual (Off excluded); untracked pages are read on demand from
 the chat. Consent-gated for the cloud; Auto is capped at 100 paid pages per
 pass, the rest caught up next tick. Rough cost: 100 new pages/week ≈
-0.39€/week, billed directly by Mistral (EU regional pricing included).
+0.44€/week all-in, billed directly by Mistral (EU regional pricing
+included).
 
 ### Glossary
 
@@ -133,12 +135,15 @@ quality catch-up happens in the background or on your next Sync — never
 behind a chat question. Asking about an unread document still asks for
 confirmation above 100 pages (OCR price only).
 
-Ask any Mistral model about the current page, a page range or the whole
-note. The presets are the models that can drive the **Tools** (web search,
-code interpreter): Small (default — open, tool-capable, on par with Large
-and Medium in our tests for a fraction of the price), Large 3, Medium,
-Magistral S/M. Any other model works in the free-text field, but the
-smaller ones (Ministral, Nemo) cannot run the connectors.
+Ask any Mistral-served model about the current page, a page range or the
+whole note. Four presets: **Small** (default — open, tool-capable, on par
+with Medium in our tests for a fraction of the price), **Medium**,
+**Large 3**, and **Z.ai GLM 5.2** (partner model hosted by Mistral:
+huge 1M context for document-heavy agents, but it must be enabled for
+your Mistral workspace, and it takes **no image input** — a lassoed
+image will fail with it; the other three presets all handle images).
+Any other model id works in the free-text field, but the smaller ones
+(Ministral, Nemo) cannot run the connectors.
 
 - **Persona** (optional): shapes how the assistant answers.
 - **Web search** (one-shot button labeled **Web (non-EU)**, ≈0.01€ per

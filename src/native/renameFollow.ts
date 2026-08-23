@@ -34,7 +34,7 @@ import {migrateAutoTargets, migrateAgentPaths} from '../core/store/renamePath';
 export type FolderEvidence = 'present' | 'proven-gone' | 'no-proof';
 
 export const folderEvidence = async (path: string): Promise<FolderEvidence> =>
-  (await folderEvidenceBatch([path])).get(path) ?? 'no-proof';
+  (await folderEvidenceBatch([path])).evidence.get(path) ?? 'no-proof';
 
 // Batched form of THE SAME rule — one listing per distinct folder, so a
 // sweep over many paths (the untracked-ghost sweep, 2026-08-17) does not
@@ -42,8 +42,16 @@ export const folderEvidence = async (path: string): Promise<FolderEvidence> =>
 // wrapper over this, keeping exactly one implementation of the rule.
 export const folderEvidenceBatch = async (
   paths: readonly string[],
-): Promise<Map<string, FolderEvidence>> => {
+): Promise<{
+  evidence: Map<string, FolderEvidence>;
+  // Files of each ANSWERED folder (relative names, files only) — the
+  // ghost sweep uses them to spot a possible rename TARGET before it
+  // prunes a donor (pre-publish audit 2026-08-23). Absent for a folder
+  // that gave no proof.
+  dirFiles: Map<string, string[]>;
+}> => {
   const out = new Map<string, FolderEvidence>();
+  const dirFiles = new Map<string, string[]>();
   const byDir = new Map<string, string[]>();
   for (const path of paths) {
     const cut = path.lastIndexOf('/');
@@ -56,6 +64,12 @@ export const folderEvidenceBatch = async (
   }
   for (const [dir, dirPaths] of byDir) {
     const entries = await listDirNative(dir).catch(() => []);
+    if (entries.length > 0) {
+      dirFiles.set(
+        dir,
+        entries.filter(e => !e.isDir).map(e => e.name),
+      );
+    }
     for (const path of dirPaths) {
       if (entries.length === 0) {
         // empty folder OR failed listing — indistinguishable
@@ -71,7 +85,7 @@ export const folderEvidenceBatch = async (
       );
     }
   }
-  return out;
+  return {evidence: out, dirFiles};
 };
 
 // Is this file PROVEN absent from its folder? Never a guess: see the

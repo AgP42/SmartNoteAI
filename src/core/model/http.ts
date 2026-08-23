@@ -39,6 +39,17 @@ export type HttpResult =
 // JSON error body; a 401 means the key, a 404/422 usually the model id
 // — the two config mistakes worth naming instead of a bare status.
 const errorReason = (status: number, body: string): string => {
+  // Pre-publish audit 2026-08-23: a 403 is NOT always the key. Partner
+  // models (GLM 5.2) are gated per workspace and refuse with
+  // type:'tier_not_allowed' — telling that user "check your key" sent
+  // them to regenerate a perfectly valid key. Name the real cause.
+  if (status === 403 && body.includes('tier_not_allowed')) {
+    return (
+      'HTTP 403: this model is not enabled for your Mistral workspace ' +
+      '(subscription tier / partner-model access). Your key is fine — ' +
+      'pick another model or enable it at console.mistral.ai.'
+    );
+  }
   if (status === 401 || status === 403) {
     return `HTTP ${status}: API key rejected. Check your Mistral key.`;
   }

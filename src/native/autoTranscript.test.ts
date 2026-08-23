@@ -1218,6 +1218,40 @@ describe('ghost-transcript pruning (deleted note, 2026-08-15)', () => {
       }
       expect(storeState.store.docs[GHOST]).toBeDefined();
     });
+
+    // Pre-publish audit 2026-08-23 (2 MAJOR, 3/3): a mere RENAME lost
+    // paid transcripts — the sweep fired before the adoption path could
+    // run (or, for Off, where no adoption path exists at all).
+    it("an Off doc's transcript is NEVER swept — no adoption path exists for Off", async () => {
+      arm();
+      settingsMock.mockResolvedValue({
+        autoTargets: {[KEEPER]: {mode: 'auto'}, [GHOST]: {mode: 'off'}},
+      });
+      listDirMock.mockResolvedValue(keeperListed); // ghost proven gone
+      for (let i = 0; i < 5; i++) {
+        await tick();
+      }
+      expect(storeState.store.docs[GHOST]).toBeDefined(); // kept forever
+    });
+
+    it('holds while the folder has a file the store does not know (possible rename target)', async () => {
+      arm();
+      listDirMock.mockResolvedValue([
+        {name: 'Keeper.note', isDir: false, size: 100},
+        {name: 'Renamed target.note', isDir: false, size: 100}, // unknown
+      ]);
+      for (let i = 0; i < 5; i++) {
+        await tick();
+      }
+      expect(storeState.store.docs[GHOST]).toBeDefined(); // held, not pruned
+      // The unknown sibling disappears (it was unrelated and got deleted
+      // too, or adopted): the sweep resumes and prunes normally.
+      listDirMock.mockResolvedValue(keeperListed);
+      for (let i = 0; i < 3; i++) {
+        await tick();
+      }
+      expect(storeState.store.docs[GHOST]).toBeUndefined();
+    });
   });
 });
 

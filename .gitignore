@@ -76,3 +76,4 @@ yarn-error.log
 
 # Built plugin packages (delivered via MyStyle, never committed)
 *.snplg
+__pycache__/
