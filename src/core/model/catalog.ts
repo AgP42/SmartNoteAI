@@ -17,8 +17,12 @@ export type CatalogEntry = {
   desc?: string;
   // Numeric input price in €/M tokens (v0.55: feeds the AGENTS cost
   // estimate). Mirrors the human-readable `note` — the API publishes no
-  // prices, so both are static "as of 07/2026".
+  // prices, so both are static (EU regional, as of 08/2026).
   inEurPerM?: number;
+  // Where `desc` comes from. The three Mistral presets quote Mistral's
+  // own model descriptions; a partner entry's desc is OURS — the label
+  // must not pretend otherwise (user, 2026-08-23).
+  descLabel?: 'Mistral description' | 'Description';
 };
 
 // Input price of a model id for estimates; undefined for a custom id
@@ -80,6 +84,7 @@ export const MISTRAL_MODELS: CatalogEntry[] = [
   {
     id: 'zai-glm-5-2',
     label: 'GLM',
+    descLabel: 'Description',
     note: 'partner (Z.ai) · 1.32/4.16 €/M (EU) · 1M context · no image input',
     inEurPerM: 1.32,
     desc:

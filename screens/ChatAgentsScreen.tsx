@@ -635,13 +635,17 @@ function ChatAgentsScreen({
         )}
         <Text style={[styles.modelNote, nf]}>
           {(MISTRAL_MODELS.find(m => m.id === model)?.note ??
-            'custom model id') + ' · prices as of 07/2026'}
+            'custom model id') + ' · EU prices as of 08/2026'}
         </Text>
         {(() => {
-          const d = MISTRAL_MODELS.find(m => m.id === model)?.desc;
+          const entry = MISTRAL_MODELS.find(m => m.id === model);
+          const d = entry?.desc;
           return d !== undefined ? (
             <Text style={[styles.modelNote, nf, local.mistralDesc]}>
-              {`Mistral description: "${d}"`}
+              {/* A partner entry's desc is OURS, not Mistral's — say so
+                  (user, 2026-08-23: "ne prétends pas que ça vient de
+                  Mistral"). */}
+              {`${entry?.descLabel ?? 'Mistral description'}: "${d}"`}
             </Text>
           ) : null;
         })()}
@@ -689,7 +693,7 @@ function ChatAgentsScreen({
         )}
         <Text style={[styles.modelNote, nf]}>
           {(MISTRAL_MODELS.find(m => m.id === curModelId)?.note ??
-            'custom model id') + ' · prices as of 07/2026'}
+            'custom model id') + ' · EU prices as of 08/2026'}
           {curInfo !== undefined
             ? `\n→ ${curInfo.resolvedId ?? curModelId}` +
               (curInfo.ctx !== undefined
