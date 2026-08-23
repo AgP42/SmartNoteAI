@@ -74,4 +74,21 @@ export const MISTRAL_MODELS: CatalogEntry[] = [
       'Mixture-of-Experts architecture. It features 41B active parameters ' +
       'and 675B total parameters.',
   },
+  // 4th preset (user decision 2026-08-23, bench tools/bench_chat_models.py:
+  // Medium-level quality at Small-level speed, output ~40% cheaper than
+  // Medium, and the cleanest no-live-data refusal of the four).
+  {
+    id: 'zai-glm-5-2',
+    label: 'GLM',
+    note: 'partner (Z.ai) · 1.32/4.16 €/M (EU) · 1M context · no image input',
+    inEurPerM: 1.32,
+    desc:
+      'Z.ai GLM 5.2\nThird-party open-source model, hosted by Mistral ' +
+      '(EU endpoint) without modifications — your pages stay with ' +
+      'Mistral in Europe. Huge 1M context: ideal for agents that carry ' +
+      'many pages. Caveats: your Mistral workspace must have access to ' +
+      'this partner model (the plugin shows the API error otherwise), ' +
+      'and it takes NO image input — a lassoed image in the chat will ' +
+      'fail with this model.',
+  },
 ];
