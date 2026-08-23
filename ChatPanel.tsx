@@ -1289,6 +1289,19 @@ export default function ChatPanel({
         // history is fully client-side (store:false both sides), so
         // switching endpoint mid-conversation loses nothing, and the
         // cache re-matches the append-only prefix on the next plain turn.
+        // Diagnostic (v1.0.50, "context lost between messages" hunt):
+        // one bounded, content-free line per send — what actually rides
+        // the wire. ctxChars ≈ the appended context blocks' size (0 = no
+        // page context on THIS turn; history may still carry earlier
+        // blocks — turns+chars say whether it does).
+        console.log(
+          '[SmartNoteAI.chat]',
+          `send: model=${cfg.model} prior=${prior.length}t/` +
+            `${prior.reduce((n2, t2) => n2 + t2.text.length, 0)}c ` +
+            `ctx=${includeContext ? 'Y' : 'N'} ` +
+            `ctxChars=${Math.max(0, userText.length - text.length)} ` +
+            `eph=${isOff ? 'Y' : 'N'} imgs=${wireImages.length}`,
+        );
         const tools: ConnectorTool[] = modelLacksTools(cfg.model)
           ? []
           : [...(armWeb ? (['web_search'] as const) : [])];
