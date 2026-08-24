@@ -3,6 +3,15 @@
 // In-memory, accent-insensitive, over every stored transcript. No SQLite —
 // the store already lives in memory. The old simple searchLibrary() was a
 // strict subset and folded into searchLibraryAdvanced([{type:'contains'}]).
+//
+// Search-v2 D1 (2026-08-24): each criterion COMPILES ONCE into a matcher
+// {needsText, page, meta?, name?} and the three evaluation contexts (the
+// transcribed-page loop, the META unread-page branch, the document-NAME
+// branch) all consume the same table. The old design duplicated the
+// criterion switch in all three branches — the N4 bug (audit 2026-08-12:
+// `star: p:1` ignored p: on meta hits) was exactly such a divergence.
+// A criterion now declares its own text-dependency (needsText) instead of
+// the parallel TEXT_TYPES list, and a new criterion is coded in ONE place.
 
 import type {Store, TranscriptSource} from './transcriptStore';
 
@@ -42,7 +51,9 @@ export type SearchCriterionType =
   | 'after' // v0.37: entry read on/after this date (YYYY-MM[-DD])
   | 'before' // v0.37: entry read before this date
   | 'page' // v0.64: exact page number (value = 1-based user input)
-  | 'approx'; // v0.64: fuzzy word match (edit distance 1, 2 from 6 chars)
+  | 'approx' // v0.64: fuzzy word match (edit distance 1, 2 from 6 chars)
+  | 'word' // search-v2 B: whole-word match ("=SAP" — SAP but not ASAP)
+  | 'excludeWord'; // search-v2 B: no token equals the value ("!=SAP")
 export type SearchCriterion = {type: SearchCriterionType; value: string};
 export type SearchSort = 'relevance' | 'date' | 'notebook';
 
@@ -81,41 +92,56 @@ const editDistanceAtMost = (a: string, b: string, max: number): boolean => {
 };
 
 const searchWords = (v: string): string[] =>
-  deaccentLower(v)
+  v
     .trim()
     .split(/\s+/)
     .filter(t => t.length >= 2);
 
-const countOcc = (hay: string, needle: string): number => {
+// Token walk for the whole-word criterion: count tokens strictly EQUAL to
+// `target` and remember the first one's position. The token alphabet
+// matches approx:'s splitter in normalized mode; the case-sensitive mode
+// walks the RAW text, so it adds uppercase + precomposed accented letters.
+const WORD_RE_LOW = /[a-z0-9'’-]+/g;
+const WORD_RE_RAW = /[\p{L}\p{N}'’-]+/gu;
+const scanWord = (
+  hay: string,
+  target: string,
+  re: RegExp,
+): {n: number; first: number} => {
+  let n = 0;
+  let first = -1;
+  for (const m of hay.matchAll(re)) {
+    if (m[0] === target) {
+      if (first === -1) {
+        first = m.index ?? -1;
+      }
+      n++;
+    }
+  }
+  return {n, first};
+};
+
+// Occurrence count AND first position in one scan (D2 micro-fix: the old
+// countOcc + a separate indexOf scanned the page twice per word).
+const countOccFirst = (
+  hay: string,
+  needle: string,
+): {n: number; first: number} => {
   if (needle.length === 0) {
-    return 0; // indexOf('') would loop forever below — guard the invariant
+    return {n: 0, first: -1}; // indexOf('') would loop forever — guard
   }
   let n = 0;
+  let first = -1;
   let i = hay.indexOf(needle);
   while (i !== -1) {
+    if (first === -1) {
+      first = i;
+    }
     n++;
     i = hay.indexOf(needle, i + needle.length);
   }
-  return n;
+  return {n, first};
 };
-
-// Criteria that need the page TEXT — a page with no transcript can never
-// match them, so meta-only hits (see below) require none to be present.
-const TEXT_TYPES: SearchCriterionType[] = [
-  'contains',
-  'phrase',
-  'any',
-  'exclude',
-  'excludePhrase',
-  'source',
-  'after',
-  'before',
-  // 'approx' needs the page TEXT too (full-scope audit 2026-08-12, N4): a page
-  // with no transcript can never fuzzy-match a word, so its presence must
-  // suppress the meta (unread-page) branch — otherwise `approx:x star:` listed
-  // textless starred pages that cannot contain the word.
-  'approx',
-];
 
 // 'YYYY-MM' or 'YYYY-MM-DD' → epoch ms at UTC midnight; NaN when invalid
 // (an invalid date criterion matches nothing — visible, not silent).
@@ -167,6 +193,308 @@ const lowTextOf = (e: {text: string}): string => {
   return v;
 };
 
+// ---- Compiled matchers (D1) ------------------------------------------
+
+type DocOf = Store['docs'][string];
+type EntryOf = DocOf['pages'][string];
+
+// Everything derivable from the DOCUMENT alone, computed once per doc.
+type DocCtx = {
+  path: string;
+  isNote: boolean;
+  name: string; // raw, for case-sensitive text criteria on the name
+  nameLow: string;
+  folderLow: string;
+  doc: DocOf;
+  docMinPage: number; // first/last TRANSCRIBED page (v0.75), -1 when none
+  docMaxPage: number;
+};
+
+// Score/snippet accumulator for one page evaluation.
+type PageAcc = {score: number; firstPos: number};
+const notePos = (acc: PageAcc, pos: number): void => {
+  if (pos >= 0 && (acc.firstPos < 0 || pos < acc.firstPos)) {
+    acc.firstPos = pos;
+  }
+};
+
+// One compiled criterion. `page` runs on transcribed pages (`hay` is the
+// deaccented-lowercase text, or the RAW text in case-sensitive mode);
+// `meta` on unread candidate pages (star:/kw: — only when NO matcher
+// needsText); `name` on the document name (only when EVERY matcher
+// provides one and at least one is positive). An absent hook = the
+// criterion cannot be satisfied in that context → disables the branch.
+type Matcher = {
+  needsText: boolean; // a page with no transcript can never match
+  metaKind: boolean; // star:/kw: — what the META branch exists FOR
+  namePositive: boolean; // contains/any/word — drives the name interpretation
+  page: (
+    hay: string,
+    e: EntryOf,
+    k: number,
+    d: DocCtx,
+    acc: PageAcc,
+  ) => boolean;
+  meta?: (p: number, d: DocCtx) => boolean;
+  name?: (d: DocCtx, st: {matched: number}) => boolean;
+};
+
+// `cs` = case-sensitive mode (search-v2 B, the `case:`/Aa toggle): the
+// TEXT criteria (contains/any/phrase/exclude/excludePhrase/word) match
+// the raw text — exact case AND exact accents, "exactly as typed". The
+// scope criteria (n:/f:/kw:) and approx: stay insensitive on purpose.
+const compile = (c: SearchCriterion, cs: boolean): Matcher => {
+  const base = {needsText: false, metaKind: false, namePositive: false};
+  const norm = cs ? (s: string): string => s : deaccentLower;
+  const nameHay = (d: DocCtx): string => (cs ? d.name : d.nameLow);
+  switch (c.type) {
+    case 'contains': {
+      const words = searchWords(norm(c.value));
+      return {
+        ...base,
+        needsText: true,
+        namePositive: true,
+        page: (hay, _e, _k, _d, acc) => {
+          // A text criterion with no usable word (e.g. a single letter)
+          // matches NOTHING — not everything (v0.36: this was the old
+          // base searchLibrary's guard, kept when it folded in here).
+          if (words.length === 0) {
+            return false;
+          }
+          for (const w of words) {
+            const {n, first} = countOccFirst(hay, w);
+            if (n === 0) {
+              return false;
+            }
+            acc.score += n;
+            notePos(acc, first);
+          }
+          return true;
+        },
+        name: (d, st) => {
+          for (const w of words) {
+            if (!nameHay(d).includes(w)) {
+              return false;
+            }
+            st.matched++;
+          }
+          return true;
+        },
+      };
+    }
+    case 'any': {
+      const words = searchWords(norm(c.value));
+      return {
+        ...base,
+        needsText: true,
+        namePositive: true,
+        page: (hay, _e, _k, _d, acc) => {
+          let hit = false;
+          for (const w of words) {
+            const {n, first} = countOccFirst(hay, w);
+            if (n > 0) {
+              hit = true;
+              acc.score += n;
+              notePos(acc, first);
+            }
+          }
+          return hit;
+        },
+        name: (d, st) => {
+          if (words.some(w => nameHay(d).includes(w))) {
+            st.matched++;
+            return true;
+          }
+          return false;
+        },
+      };
+    }
+    case 'phrase': {
+      const p = norm(c.value).trim().replace(/\s+/g, ' ');
+      return {
+        ...base,
+        needsText: true,
+        page: (hay, _e, _k, _d, acc) => {
+          const {n, first} = p.length >= 2 ? countOccFirst(hay, p) : {n: 0, first: -1};
+          if (n === 0) {
+            return false;
+          }
+          acc.score += n;
+          notePos(acc, first);
+          return true;
+        },
+      };
+    }
+    case 'word':
+    case 'excludeWord': {
+      const target = norm(c.value).trim();
+      const re = cs ? WORD_RE_RAW : WORD_RE_LOW;
+      const wantHit = c.type === 'word';
+      return {
+        ...base,
+        needsText: true,
+        namePositive: wantHit,
+        page: (hay, _e, _k, _d, acc) => {
+          if (target.length < 2) {
+            // Positive: matches NOTHING (the usual text-criterion minimum);
+            // negative: a no-op filter, like a short !word.
+            return !wantHit;
+          }
+          const {n, first} = scanWord(hay, target, re);
+          if ((n > 0) !== wantHit) {
+            return false;
+          }
+          if (wantHit) {
+            acc.score += n;
+            notePos(acc, first);
+          }
+          return true;
+        },
+        name: (d, st) => {
+          if (target.length < 2) {
+            return !wantHit;
+          }
+          const hit = scanWord(nameHay(d), target, re).n > 0;
+          if (hit && wantHit) {
+            st.matched++;
+          }
+          return hit === wantHit;
+        },
+      };
+    }
+    case 'exclude': {
+      const words = searchWords(norm(c.value));
+      return {
+        ...base,
+        needsText: true,
+        page: hay => !words.some(w => hay.includes(w)),
+        name: d => !words.some(w => nameHay(d).includes(w)),
+      };
+    }
+    case 'excludePhrase': {
+      const p = norm(c.value).trim().replace(/\s+/g, ' ');
+      return {
+        ...base,
+        needsText: true,
+        page: hay => !(p.length >= 2 && hay.includes(p)),
+      };
+    }
+    case 'notebook': {
+      const p = deaccentLower(c.value).trim();
+      return {
+        ...base,
+        page: (_low, _e, _k, d) => d.nameLow.includes(p),
+        meta: (_p, d) => d.nameLow.includes(p),
+        name: d => d.nameLow.includes(p),
+      };
+    }
+    case 'folder': {
+      const p = deaccentLower(c.value).trim();
+      return {
+        ...base,
+        page: (_low, _e, _k, d) => d.folderLow.includes(p),
+        meta: (_p, d) => d.folderLow.includes(p),
+        name: d => d.folderLow.includes(p),
+      };
+    }
+    case 'source': {
+      const cats = SOURCE_CATEGORY[c.value.trim().toLowerCase()];
+      return {
+        ...base,
+        needsText: true,
+        page: (_low, e) => cats !== undefined && cats.includes(e.source),
+      };
+    }
+    case 'doctype': {
+      const v = c.value.trim().toLowerCase();
+      // Unknown value matches NOTHING (visible), like the old branch.
+      const test = (isNote: boolean): boolean =>
+        v === 'note' ? isNote : v === 'pdf' ? !isNote : false;
+      return {
+        ...base,
+        page: (_low, _e, _k, d) => test(d.isNote),
+        meta: (_p, d) => test(d.isNote),
+        name: d => test(d.isNote),
+      };
+    }
+    case 'starred': {
+      const wantStar = c.value.trim().toLowerCase() !== 'no';
+      return {
+        ...base,
+        metaKind: true,
+        page: (_low, _e, k, d) =>
+          (d.doc.stars?.includes(k) === true) === wantStar,
+        meta: (p, d) => (d.doc.stars?.includes(p) === true) === wantStar,
+      };
+    }
+    case 'keyword': {
+      const v = deaccentLower(c.value).trim();
+      const has = (p: number, d: DocCtx): boolean =>
+        d.doc.kws?.some(
+          w => w.p === p && deaccentLower(w.t).includes(v),
+        ) === true;
+      return {...base, metaKind: true, page: (_l, _e, k, d) => has(k, d), meta: has};
+    }
+    case 'page': {
+      const lowV = c.value.toLowerCase();
+      if (lowV === 'first' || lowV === 'last') {
+        return {
+          ...base,
+          page: (_low, _e, k, d) =>
+            k === (lowV === 'first' ? d.docMinPage : d.docMaxPage),
+          // N4 regression audit (2026-08-12): docMinPage/docMaxPage cover
+          // TRANSCRIBED pages only, so an UNREAD first/last page could
+          // never match them — first/last stays unconstrained on meta
+          // hits (over-includes, never hides).
+          meta: () => true,
+        };
+      }
+      const want = parseInt(c.value, 10);
+      // User types 1-based (p:8); pages are stored 0-indexed.
+      const test = (k: number): boolean =>
+        Number.isInteger(want) && k === want - 1;
+      return {...base, page: (_low, _e, k) => test(k), meta: test};
+    }
+    case 'approx': {
+      const target = deaccentLower(c.value).trim();
+      const max = target.length >= 6 ? 2 : 1;
+      return {
+        ...base,
+        // Full-scope audit 2026-08-12, N4: a page with no transcript can
+        // never fuzzy-match a word, so approx suppresses the meta branch.
+        needsText: true,
+        // approx: is ALWAYS accent/case-insensitive (fuzzy by nature) —
+        // it reads the normalized text itself, not `hay` (which is the
+        // raw text in case-sensitive mode).
+        page: (_hay, e, _k, _d, acc) => {
+          if (target.length < 2) {
+            return false;
+          }
+          const low = lowTextOf(e);
+          for (const w of low.split(/[^a-z0-9'’-]+/)) {
+            if (w.length >= 2 && editDistanceAtMost(w, target, max)) {
+              // The matched word varies per page (bug→bag) and highlight
+              // terms are per-QUERY — snippet position only.
+              acc.score += 1;
+              notePos(acc, low.indexOf(w));
+              return true;
+            }
+          }
+          return false;
+        },
+      };
+    }
+    case 'after': {
+      const day = parseDay(c.value); // NaN → matches nothing, visibly
+      return {...base, needsText: true, page: (_low, e) => e.at >= day};
+    }
+    case 'before': {
+      const day = parseDay(c.value);
+      return {...base, needsText: true, page: (_low, e) => e.at < day};
+    }
+  }
+};
+
 // Multi-criteria search: every criterion must hold on the SAME page (AND).
 // Scoring counts occurrences of the positive text criteria (contains / any
 // / phrase); scope (notebook / folder / source) and exclude only filter.
@@ -174,10 +502,19 @@ const lowTextOf = (e: {text: string}): string => {
 export const searchLibraryAdvanced = (
   store: Store,
   criteria: SearchCriterion[],
-  opts?: {limit?: number; sort?: SearchSort},
+  opts?: {
+    limit?: number;
+    sort?: SearchSort;
+    caseSensitive?: boolean;
+    // search-v2 C: restrict the whole search to ONE document (the
+    // PageGrid's in-doc field). Name hits are meaningless in that scope.
+    scopePath?: string;
+  },
 ): SearchHit[] => {
   const limit = opts?.limit ?? 60;
   const sort = opts?.sort ?? 'relevance';
+  const cs = opts?.caseSensitive === true;
+  const scope = opts?.scopePath;
   // Drop empty rows, cap at the max, and require at least one usable one.
   const crit = criteria
     .filter(c => c.value.trim().length > 0)
@@ -186,59 +523,45 @@ export const searchLibraryAdvanced = (
     return [];
   }
   // Positive terms/phrases drive scoring + highlighting (not exclude/scope).
+  // Highlighting itself stays accent/case-insensitive even in cs mode
+  // (highlightSnippet normalizes both sides — bolding is cosmetic).
   const highlight: string[] = [];
   for (const c of crit) {
     if (c.type === 'contains' || c.type === 'any') {
-      for (const w of searchWords(c.value)) {
+      for (const w of searchWords(deaccentLower(c.value))) {
         if (!highlight.includes(w)) highlight.push(w);
       }
-    } else if (c.type === 'phrase') {
+    } else if (c.type === 'phrase' || c.type === 'word') {
       const p = deaccentLower(c.value).trim().replace(/\s+/g, ' ');
       if (p.length >= 2 && !highlight.includes(p)) highlight.push(p);
     }
   }
-  // Perf (audit 2026-07-20): everything derivable from the QUERY alone
-  // is computed once here — words lists, normalized phrases, parsed
-  // numbers. The per-page loop (thousands of pages) touches only the page.
-  const prep = new Map<
-    SearchCriterion,
-    {words?: string[]; p?: string; want?: number; day?: number; max?: number}
-  >();
-  for (const c of crit) {
-    if (c.type === 'contains' || c.type === 'any' || c.type === 'exclude') {
-      prep.set(c, {words: searchWords(c.value)});
-    } else if (c.type === 'phrase' || c.type === 'excludePhrase') {
-      prep.set(c, {p: deaccentLower(c.value).trim().replace(/\s+/g, ' ')});
-    } else if (
-      c.type === 'notebook' ||
-      c.type === 'folder' ||
-      c.type === 'keyword'
-    ) {
-      prep.set(c, {p: deaccentLower(c.value).trim()});
-    } else if (c.type === 'page') {
-      const v = c.value.toLowerCase();
-      prep.set(
-        c,
-        v === 'first' || v === 'last'
-          ? {p: v}
-          : {want: parseInt(c.value, 10)},
-      );
-    } else if (c.type === 'approx') {
-      const t = deaccentLower(c.value).trim();
-      prep.set(c, {p: t, max: t.length >= 6 ? 2 : 1});
-    } else if (c.type === 'after' || c.type === 'before') {
-      prep.set(c, {day: parseDay(c.value)});
-    } else {
-      prep.set(c, {});
-    }
-  }
+  // Compile ONCE per query — the per-page loop (thousands of pages)
+  // touches only the page (perf audit 2026-07-20, carried over).
+  const matchers = crit.map(c => compile(c, cs));
+  // META hits (v0.37): star:/kw: also surface pages with NO transcript
+  // yet — a star or keyword exists even before the AI ever read the page.
+  // Only when no text-dependent criterion is present (those can never
+  // match an unread page).
+  const metaEligible =
+    matchers.some(m => m.metaKind) && matchers.every(m => !m.needsText);
+  // NAME hit (user decision 2026-08-16): a bare-word query also matches
+  // the DOCUMENT NAME — typing "bujo" must find BUJO_T12S10.pdf even when
+  // no page's text contains the word. ONE synthetic hit per matching doc,
+  // ranked above every content hit. A criterion with no name hook speaks
+  // about page content a name can never satisfy → disables the branch.
+  const nameEligible =
+    matchers.some(m => m.namePositive) &&
+    matchers.every(m => m.name !== undefined);
+
   const scored: Array<{hit: SearchHit; score: number}> = [];
   for (const [path, doc] of Object.entries(store.docs)) {
+    if (scope !== undefined && path !== scope) {
+      continue;
+    }
     const i = path.lastIndexOf('/');
     const name = i === -1 ? path : path.slice(i + 1);
     const folder = i === -1 ? '' : path.slice(0, i);
-    const nameLow = deaccentLower(name);
-    const folderLow = deaccentLower(folder);
     // v0.75: first / last transcribed page of THIS doc, for p:first / p:last.
     let docMinPage = -1;
     let docMaxPage = -1;
@@ -250,152 +573,51 @@ export const searchLibraryAdvanced = (
       if (docMinPage < 0 || n < docMinPage) docMinPage = n;
       if (n > docMaxPage) docMaxPage = n;
     }
+    const d: DocCtx = {
+      path,
+      isNote: /\.note$/i.test(path),
+      name,
+      nameLow: deaccentLower(name),
+      folderLow: deaccentLower(folder),
+      doc,
+      docMinPage,
+      docMaxPage,
+    };
+    // ---- transcribed pages ----
     for (const [k, e] of Object.entries(doc.pages)) {
       if (e.text.trim().length === 0) {
         continue;
       }
-      const low = lowTextOf(e);
+      // cs mode matches the raw text — exact case, exact accents.
+      const hay = cs ? e.text : lowTextOf(e);
+      const acc: PageAcc = {score: 0, firstPos: -1};
+      const kn = Number(k);
       let ok = true;
-      let score = 0;
-      let firstPos = -1;
-      const note = (pos: number): void => {
-        if (pos >= 0 && (firstPos < 0 || pos < firstPos)) firstPos = pos;
-      };
-      for (const c of crit) {
-        if (c.type === 'contains') {
-          const words = prep.get(c)?.words ?? [];
-          // A text criterion with no usable word (e.g. a single letter)
-          // matches NOTHING — not everything (v0.36: this was the old
-          // base searchLibrary's guard, kept when it folded in here).
-          if (words.length === 0) {
-            ok = false;
-            break;
-          }
-          for (const w of words) {
-            const n = countOcc(low, w);
-            if (n === 0) {
-              ok = false;
-              break;
-            }
-            score += n;
-            note(low.indexOf(w));
-          }
-        } else if (c.type === 'any') {
-          let hit = false;
-          for (const w of prep.get(c)?.words ?? []) {
-            const n = countOcc(low, w);
-            if (n > 0) {
-              hit = true;
-              score += n;
-              note(low.indexOf(w));
-            }
-          }
-          if (!hit) ok = false;
-        } else if (c.type === 'phrase') {
-          const p = prep.get(c)?.p ?? '';
-          const n = p.length >= 2 ? countOcc(low, p) : 0;
-          if (n === 0) {
-            ok = false;
-          } else {
-            score += n;
-            note(low.indexOf(p));
-          }
-        } else if (c.type === 'exclude') {
-          if ((prep.get(c)?.words ?? []).some(w => low.includes(w))) {
-            ok = false;
-          }
-        } else if (c.type === 'excludePhrase') {
-          const p = prep.get(c)?.p ?? '';
-          if (p.length >= 2 && low.includes(p)) ok = false;
-        } else if (c.type === 'notebook') {
-          if (!nameLow.includes(prep.get(c)?.p ?? '')) ok = false;
-        } else if (c.type === 'folder') {
-          if (!folderLow.includes(prep.get(c)?.p ?? '')) ok = false;
-        } else if (c.type === 'source') {
-          const cats = SOURCE_CATEGORY[c.value.trim().toLowerCase()];
-          if (cats === undefined || !cats.includes(e.source)) ok = false;
-        } else if (c.type === 'doctype') {
-          const isNote = /\.note$/i.test(path);
-          const v = c.value.trim().toLowerCase();
-          if (v === 'note' ? !isNote : v === 'pdf' ? isNote : true) ok = false;
-        } else if (c.type === 'starred') {
-          const starred = doc.stars?.includes(Number(k)) === true;
-          if ((c.value.trim().toLowerCase() === 'no') === starred) ok = false;
-        } else if (c.type === 'keyword') {
-          const v = prep.get(c)?.p ?? '';
-          const hasKw =
-            doc.kws?.some(
-              w => w.p === Number(k) && deaccentLower(w.t).includes(v),
-            ) === true;
-          if (!hasKw) ok = false;
-        } else if (c.type === 'page') {
-          const pv = prep.get(c);
-          if (pv?.p === 'first') {
-            if (Number(k) !== docMinPage) ok = false;
-          } else if (pv?.p === 'last') {
-            if (Number(k) !== docMaxPage) ok = false;
-          } else {
-            // User types 1-based (p:8); pages are stored 0-indexed.
-            const want = pv?.want ?? NaN;
-            if (!Number.isInteger(want) || Number(k) !== want - 1) ok = false;
-          }
-        } else if (c.type === 'approx') {
-          const target = prep.get(c)?.p ?? '';
-          if (target.length < 2) {
-            ok = false;
-          } else {
-            const max = prep.get(c)?.max ?? 1;
-            let found: string | null = null;
-            for (const w of low.split(/[^a-z0-9'’-]+/)) {
-              if (
-                w.length >= 2 &&
-                editDistanceAtMost(w, target, max)
-              ) {
-                found = w;
-                break;
-              }
-            }
-            if (found === null) {
-              ok = false;
-            } else {
-              // The matched word varies per page (bug→bag) and
-              // `highlight` is per-QUERY — snippet position only.
-              score += 1;
-              note(low.indexOf(found));
-            }
-          }
-        } else if (c.type === 'after') {
-          if (!(e.at >= (prep.get(c)?.day ?? 0))) ok = false;
-        } else if (c.type === 'before') {
-          if (!(e.at < (prep.get(c)?.day ?? 0))) ok = false;
+      for (const m of matchers) {
+        if (!m.page(hay, e, kn, d, acc)) {
+          ok = false;
+          break;
         }
-        if (!ok) break;
       }
       if (!ok) {
         continue;
       }
       scored.push({
-        score,
+        score: acc.score,
         hit: {
           path,
           name,
           folder,
-          page: Number(k),
+          page: kn,
           source: e.source,
-          snippet: makeSnippet(e.text, firstPos >= 0 ? firstPos : 0, 1),
+          snippet: makeSnippet(e.text, acc.firstPos >= 0 ? acc.firstPos : 0, 1),
           at: e.at,
           terms: highlight,
         },
       });
     }
-    // META hits (v0.37): star:/kw: also surface pages with NO transcript
-    // yet — a star or keyword exists even before the AI ever read the
-    // page, and finding it is half the point. Only when no text criterion
-    // is present (those can never match an unread page).
-    const metaCriteria = crit.filter(
-      c => c.type === 'starred' || c.type === 'keyword',
-    );
-    if (metaCriteria.length > 0 && !crit.some(c => TEXT_TYPES.includes(c.type))) {
+    // ---- META hits: unread starred/keyword pages ----
+    if (metaEligible) {
       const candidates = new Set<number>([
         ...(doc.stars ?? []),
         ...(doc.kws ?? []).map(w => w.p),
@@ -405,45 +627,7 @@ export const searchLibraryAdvanced = (
         if (existing !== undefined && existing.text.trim().length > 0) {
           continue; // already emitted (or rejected) by the main loop
         }
-        let ok = true;
-        for (const c of crit) {
-          if (c.type === 'starred') {
-            const starred = doc.stars?.includes(p) === true;
-            if ((c.value.trim().toLowerCase() === 'no') === starred) ok = false;
-          } else if (c.type === 'keyword') {
-            const v = prep.get(c)?.p ?? '';
-            if (
-              doc.kws?.some(
-                w => w.p === p && deaccentLower(w.t).includes(v),
-              ) !== true
-            )
-              ok = false;
-          } else if (c.type === 'doctype') {
-            const isNote = /\.note$/i.test(path);
-            const v = c.value.trim().toLowerCase();
-            if (v === 'note' ? !isNote : v === 'pdf' ? isNote : true) ok = false;
-          } else if (c.type === 'notebook') {
-            if (!nameLow.includes(prep.get(c)?.p ?? '')) ok = false;
-          } else if (c.type === 'folder') {
-            if (!folderLow.includes(prep.get(c)?.p ?? '')) ok = false;
-          } else if (c.type === 'page') {
-            // N4 (2026-08-12): the meta branch used to DROP the page constraint,
-            // so `star: p:1` surfaced starred pages other than page 1. Apply the
-            // NUMERIC page test on the candidate page `p` (0-indexed; the user
-            // types 1-based). Regression audit: do NOT apply 'first'/'last' here
-            // — docMinPage/docMaxPage are computed over TRANSCRIBED pages only,
-            // so an UNREAD first/last page could never match them and `star:
-            // p:first` returned empty. First/last stays unconstrained for meta
-            // hits (as before the fix), which only over-includes, never hides.
-            const pv = prep.get(c);
-            if (pv?.p !== 'first' && pv?.p !== 'last') {
-              const want = pv?.want ?? NaN;
-              if (!Number.isInteger(want) || p !== want - 1) ok = false;
-            }
-          }
-          if (!ok) break;
-        }
-        if (!ok) {
+        if (!matchers.every(m => m.meta?.(p, d) ?? true)) {
           continue;
         }
         const kwHere = (doc.kws ?? [])
@@ -467,57 +651,19 @@ export const searchLibraryAdvanced = (
         });
       }
     }
-    // NAME hit (user decision 2026-08-16): a bare-word query also matches the
-    // DOCUMENT NAME — typing "bujo" must find BUJO_T12S10.pdf even though no
-    // page's text contains the word (the field's grammar searched content
-    // only, and even its designer fell for it). ONE synthetic hit per
-    // matching doc, ranked above every content hit. Only for name-compatible
-    // queries: a page-scoped criterion (phrase, kw:, star:, src:, p:,
-    // approx:, after:/before:) speaks about page content a name can never
-    // satisfy, so its presence disables the name interpretation entirely.
-    const nameOk =
-      crit.some(c => c.type === 'contains' || c.type === 'any') &&
-      crit.every(c =>
-        ['contains', 'any', 'exclude', 'notebook', 'folder', 'doctype'].includes(
-          c.type,
-        ),
-      );
-    if (nameOk) {
+    // ---- NAME hit ---- (not in scoped mode: you are IN the document)
+    if (nameEligible && scope === undefined) {
+      const st = {matched: 0};
       let ok = true;
-      let matched = 0;
-      for (const c of crit) {
-        if (c.type === 'contains') {
-          for (const w of prep.get(c)?.words ?? []) {
-            if (!nameLow.includes(w)) {
-              ok = false;
-              break;
-            }
-            matched++;
-          }
-        } else if (c.type === 'any') {
-          if ((prep.get(c)?.words ?? []).some(w => nameLow.includes(w))) {
-            matched++;
-          } else {
-            ok = false;
-          }
-        } else if (c.type === 'exclude') {
-          if ((prep.get(c)?.words ?? []).some(w => nameLow.includes(w))) {
-            ok = false;
-          }
-        } else if (c.type === 'notebook') {
-          if (!nameLow.includes(prep.get(c)?.p ?? '')) ok = false;
-        } else if (c.type === 'folder') {
-          if (!folderLow.includes(prep.get(c)?.p ?? '')) ok = false;
-        } else if (c.type === 'doctype') {
-          const isNote = /\.note$/i.test(path);
-          const v = c.value.trim().toLowerCase();
-          if (v === 'note' ? !isNote : v === 'pdf' ? isNote : true) ok = false;
+      for (const m of matchers) {
+        if (m.name?.(d, st) !== true) {
+          ok = false;
+          break;
         }
-        if (!ok) break;
       }
-      if (ok && matched > 0) {
+      if (ok && st.matched > 0) {
         scored.push({
-          score: 100_000 + matched, // a name match outranks any content hit
+          score: 100_000 + st.matched, // a name match outranks any content hit
           hit: {
             path,
             name,
@@ -544,4 +690,3 @@ export const searchLibraryAdvanced = (
   });
   return scored.slice(0, limit).map(s => s.hit);
 };
-

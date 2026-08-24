@@ -103,3 +103,35 @@ describe('parseSmartQuery — the v0.37 grammar', () => {
     expect(parseSmartQuery('   ').criteria).toEqual([]);
   });
 });
+
+describe('parseSmartQuery — search-v2 B: =word and case:', () => {
+  it('=SAP is a whole-word criterion; !=SAP its negation', () => {
+    expect(parseSmartQuery('=SAP').criteria).toEqual([
+      {type: 'word', value: 'SAP'},
+    ]);
+    expect(parseSmartQuery('!=SAP').criteria).toEqual([
+      {type: 'excludeWord', value: 'SAP'},
+    ]);
+    const q = parseSmartQuery('=SAP budget');
+    expect(q.criteria).toEqual([
+      {type: 'word', value: 'SAP'},
+      {type: 'contains', value: 'budget'},
+    ]);
+    expect(q.interpretation).toContain('word = SAP');
+  });
+
+  it('a too-short = term is dropped with a visible hint', () => {
+    const q = parseSmartQuery('=a');
+    expect(q.criteria).toEqual([]);
+    expect(q.interpretation).toContain('=?');
+  });
+
+  it('case: switches the query to exact case & accents', () => {
+    expect(parseSmartQuery('budget').caseSensitive).toBe(false);
+    const q = parseSmartQuery('case: =SAP');
+    expect(q.caseSensitive).toBe(true);
+    expect(q.criteria).toEqual([{type: 'word', value: 'SAP'}]);
+    expect(q.interpretation).toContain('exact case');
+    expect(parseSmartQuery('case:no budget').caseSensitive).toBe(false);
+  });
+});

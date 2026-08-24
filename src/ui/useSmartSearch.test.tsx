@@ -17,7 +17,7 @@ jest.mock('../core/store/librarySearch', () => ({
   searchLibraryAdvanced: (...a: unknown[]) => mockSearch(...a),
 }));
 
-import {useSmartSearch, SEARCH_LIMIT, type SmartSearchState} from './useSmartSearch';
+import {useSmartSearch, SEARCH_LIMIT, type SmartSearchState, type SmartSearchExtras} from './useSmartSearch';
 
 const hit = (i: number): unknown => ({
   path: `/n/doc${i}.note`,
@@ -111,5 +111,82 @@ describe('useSmartSearch', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('useSmartSearch — chip extras (search-v2 A)', () => {
+  const renderWithExtras = (
+    query: string,
+    extras: SmartSearchExtras,
+  ): {current: SmartSearchState} => {
+    const ref = {current: null as unknown as SmartSearchState};
+    const Probe = (): null => {
+      ref.current = useSmartSearch(query, 0, extras);
+      return null;
+    };
+    act(() => {
+      create(React.createElement(Probe));
+    });
+    return ref;
+  };
+
+  it('an active filter chip searches with an EMPTY field', async () => {
+    mockSearch.mockReturnValue([hit(1)]);
+    const h = renderWithExtras('', {
+      criteria: [{type: 'starred', value: 'yes'}],
+      echo: '★ starred',
+    });
+    await flush();
+    expect(h.current.active).toBe(true);
+    expect(h.current.interp).toBe('★ starred');
+    expect(mockSearch).toHaveBeenCalledWith(
+      expect.anything(),
+      [{type: 'starred', value: 'yes'}],
+      expect.anything(),
+    );
+  });
+
+  it('chip criteria AND with typed ones; typed sort: beats the button', async () => {
+    mockSearch.mockReturnValue([]);
+    renderWithExtras('budget sort:date', {
+      criteria: [{type: 'doctype', value: 'pdf'}],
+      sort: 'notebook',
+      echo: 'type = pdf',
+    });
+    await flush();
+    expect(mockSearch).toHaveBeenCalledWith(
+      expect.anything(),
+      [
+        {type: 'contains', value: 'budget'},
+        {type: 'doctype', value: 'pdf'},
+      ],
+      expect.objectContaining({sort: 'date'}),
+    );
+  });
+
+  it('Aa chip flows through as caseSensitive; conflict hint on zero hits', async () => {
+    mockSearch.mockReturnValue([]);
+    const h = renderWithExtras('budget', {
+      criteria: [{type: 'doctype', value: 'note'}],
+      caseSensitive: true,
+    });
+    await flush();
+    expect(mockSearch).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({caseSensitive: true}),
+    );
+    expect(h.current.zeroHint).toContain('conflicting filters');
+  });
+
+  it('a raised limit is requested with its own +1 probe', async () => {
+    mockSearch.mockReturnValue([]);
+    renderWithExtras('budget', {criteria: [], limit: SEARCH_LIMIT * 2});
+    await flush();
+    expect(mockSearch).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({limit: SEARCH_LIMIT * 2 + 1}),
+    );
   });
 });

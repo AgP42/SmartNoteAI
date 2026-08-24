@@ -6,6 +6,14 @@ import {Text, View} from 'react-native';
 import {act, create, type ReactTestRenderer} from 'react-test-renderer';
 import PageGrid, {type PageGridProps} from './PageGrid';
 import {BLANK_SRC_LABEL} from '../../src/ui/labels';
+
+// PageGrid pulls useSmartSearch (in-doc search, v2-C) whose store IO
+// reaches sn-plugin-lib (untransformed ESM) — mock the IO boundary, like
+// useSmartSearch.test does (jest hoists this above the imports). An empty
+// store = the search stays inactive unless a test drives it.
+jest.mock('../../src/native/transcriptStoreIo', () => ({
+  loadStore: async () => ({v: 1, docs: {}}),
+}));
 import {
   flatText as texts,
   pressByText as press,
@@ -78,5 +86,43 @@ describe('PageGrid smoke', () => {
     expect(texts(locked)).toContain('🔓 Unlock document');
     const partial = render(baseProps({lockedPages: 2}));
     expect(texts(partial)).toContain('🔒 Lock document (2 p. locked)');
+  });
+});
+
+describe('PageGrid in-doc search (search-v2 C)', () => {
+  // Feed the mocked store the SAME doc the grid displays, page 0 only.
+  const storeMock = jest.requireMock('../../src/native/transcriptStoreIo');
+
+  it('typing filters the tiles to matching pages, with a match count', async () => {
+    jest.useFakeTimers();
+    try {
+      storeMock.loadStore = async () => ({
+        v: 1,
+        docs: {
+          '/Note/Work/meeting.note': {
+            pages: {
+              '0': {text: 'premier contenu lu', source: 'mistral-ocr', at: 1, hash: ''},
+            },
+          },
+        },
+      });
+      const r = render(baseProps());
+      const input = r.root.findAllByProps({
+        placeholder: '🔍 Search in this document…',
+      })[0];
+      await act(async () => {
+        input.props.onChangeText('premier');
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(200);
+        await Promise.resolve();
+      });
+      const t = texts(r);
+      expect(t).toContain('1 of 3 page(s) match');
+      expect(t).toContain('premier contenu lu'); // the matching tile stays
+      expect(t).not.toContain('not read yet'); // the unread tile is filtered out
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

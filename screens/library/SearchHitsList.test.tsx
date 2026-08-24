@@ -40,9 +40,12 @@ const render = (p: SearchHitsListProps): ReactTestRenderer => {
 };
 
 describe('SearchHitsList smoke', () => {
-  it('empty: explains why nothing matched', () => {
+  it('empty: renders nothing (the explanation moved to SearchControls, search-v2 A)', () => {
     const r = render(baseProps({hits: []}));
-    expect(texts(r)).toContain('No match');
+    // The "No match…" copy now comes from the hook's zeroHint via
+    // SearchControls (it carries the chip-conflict hint too) — this list
+    // must stay silent to avoid the double message.
+    expect(texts(r)).toBe('');
   });
 
   it('a hit row shows name · page and snippet; Transcript and Go to page wired', () => {

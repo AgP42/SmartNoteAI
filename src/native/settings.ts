@@ -71,6 +71,9 @@ export type Settings = {
   // v0.52: timestamp of the last completed "Check all notes for changes"
   // (shown in the sync frame; written by LibraryScreen directly).
   lastCheckAllAt?: number;
+  // search-v2 A: the Library sort button (cycles relevance/date/notebook).
+  // Persisted — unlike the filter chips, which reset on every entry.
+  librarySort?: 'relevance' | 'date' | 'notebook';
   // User-configurable quick actions (edit via export/import or config).
   quickActions?: QuickActionItem[];
   // v0.81 (user): the lasso is a transverse MODE, not an agent. Two fields:
@@ -126,6 +129,13 @@ export const sanitizeSettings = (obj: unknown): Settings => {
     o.toolbarSide === 'bottom'
   ) {
     s.toolbarSide = o.toolbarSide;
+  }
+  if (
+    o.librarySort === 'relevance' ||
+    o.librarySort === 'date' ||
+    o.librarySort === 'notebook'
+  ) {
+    s.librarySort = o.librarySort;
   }
   // v0.38: prompt blocks (blockId -> string override).
   if (o.promptBlocks && typeof o.promptBlocks === 'object') {

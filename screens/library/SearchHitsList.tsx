@@ -52,11 +52,10 @@ function SearchHitsList({
   );
   const nf = {fontSize: 12 * scale, lineHeight: 17 * scale};
   if (hits.length === 0) {
-    return (
-      <Text style={[styles.modelNote, nf]}>
-        No match. Bare words search your transcripts AND document names; a page's text is searchable once the AI has read it. To make a note readable, set it to Manual/Auto and Sync.
-      </Text>
-    );
+    // The explanation ("No match. Bare words search…") is rendered by
+    // SearchControls from the hook's zeroHint (search-v2 A) — it also
+    // carries the chip-conflict hint, so it is not duplicated here.
+    return <></>;
   }
   return (
     <>

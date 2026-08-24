@@ -9,11 +9,14 @@ import {
   FlatList,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 
 import {SRC_LABEL, BLANK_SRC_LABEL} from '../../src/ui/labels';
+import {useSmartSearch} from '../../src/ui/useSmartSearch';
+import {highlightSnippet} from '../../src/ui/highlightSnippet';
 import type {TranscriptSource as StoreSource} from '../../src/core/store/transcriptStore';
 import type {ExportFormat} from '../../src/native/exporter';
 import {makeTheme} from '../../src/ui/theme';
@@ -99,6 +102,32 @@ function PageGrid({
   // pages themselves, not just the panel.
   const mf = {fontSize: 13 * scale, lineHeight: 20 * scale};
 
+  // search-v2 C: in-document search. Same grammar and engine as the
+  // Library field, scoped to THIS document; an active query FILTERS the
+  // page tiles (the grid IS the overview) and the tile snippet re-centers
+  // on the hit with the terms in bold. State is local and resets with the
+  // document.
+  const [q, setQ] = React.useState('');
+  React.useEffect(() => {
+    setQ('');
+  }, [browseDoc]);
+  const searchExtras = React.useMemo(
+    () => ({criteria: [], scopePath: browseDoc}),
+    [browseDoc],
+  );
+  const {hits, active: searchOn, interp, zeroHint} = useSmartSearch(
+    q,
+    150,
+    searchExtras,
+  );
+  const hitByPage = React.useMemo(
+    () => new Map(hits.map(h => [h.page, h])),
+    [hits],
+  );
+  const shownPages = searchOn
+    ? browsePages.filter(t => hitByPage.has(t.page))
+    : browsePages;
+
       const docName = browseDoc.split('/').pop() ?? browseDoc;
       return (
         <View style={styles.root}>
@@ -114,7 +143,7 @@ function PageGrid({
           )}
           <FlatList
             contentContainerStyle={styles.body}
-            data={browsePages}
+            data={shownPages}
             keyExtractor={t => String(t.page)}
             numColumns={3}
             columnWrapperStyle={styles.gridRow}
@@ -155,7 +184,15 @@ function PageGrid({
                   </Text>
                 </View>
                 <Text style={styles.pageTileText} numberOfLines={9}>
-                  {t.src !== null
+                  {searchOn && hitByPage.has(t.page)
+                    ? // Matched tile: the hit's snippet (centered on the
+                      // first occurrence), terms in bold.
+                      highlightSnippet(
+                        hitByPage.get(t.page)!.snippet,
+                        hitByPage.get(t.page)!.terms,
+                        styles.b,
+                      )
+                    : t.src !== null
                     ? t.snippet.length > 0
                       ? t.snippet
                       : '(blank page)'
@@ -166,10 +203,38 @@ function PageGrid({
             ListFooterComponent={<View style={styles.bottomPad} />}
             ListHeaderComponent={
               <>
+            <View style={local.searchRow}>
+              <TextInput
+                style={[local.searchInput, {fontSize: 14 * scale}]}
+                value={q}
+                onChangeText={setQ}
+                autoCapitalize="none"
+                autoCorrect={false}
+                placeholder="🔍 Search in this document…"
+              />
+              {q.length > 0 ? (
+                <TouchableOpacity
+                  onPress={() => setQ('')}
+                  style={local.searchClear}
+                  hitSlop={{top: 8, bottom: 8, left: 8, right: 8}}>
+                  <Text style={local.searchClearText}>✕</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            {searchOn && interp.length > 0 ? (
+              <Text style={[styles.modelNote, {fontSize: 12 * scale}]}>
+                → {interp}
+              </Text>
+            ) : null}
             <Text style={[styles.manual, mf]}>
-              {browsePages.filter(t => t.src !== null).length} transcribed /{' '}
-              {browsePages.length} page(s). Tap one to view, edit or re-read
-              its transcript.
+              {searchOn
+                ? shownPages.length > 0
+                  ? `${shownPages.length} of ${browsePages.length} page(s) ` +
+                    'match. Tap one to view, edit or re-read its transcript.'
+                  : `No match in this document. ${zeroHint}`
+                : `${browsePages.filter(t => t.src !== null).length} ` +
+                  `transcribed / ${browsePages.length} page(s). Tap one to ` +
+                  'view, edit or re-read its transcript.'}
             </Text>
             <View style={styles.chips}>
               {exportSel === null ? (
@@ -315,6 +380,29 @@ function PageGrid({
 }
 
 const local = StyleSheet.create({
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+  },
+  searchInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: '#000000',
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    color: '#000000',
+  },
+  searchClear: {
+    borderWidth: 1,
+    borderColor: '#000000',
+    borderRadius: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  searchClearText: {color: '#000000', fontWeight: '700'},
   pageTileOff: {borderColor: '#aaaaaa', borderStyle: 'dashed'},
   pageTileSel: {borderWidth: 3, borderColor: '#000000'},
   // FlatList rows (3 columns): same 10px gutters the flexWrap grid had.

@@ -5,8 +5,10 @@
 //
 //   mot            page contains the word (all bare words AND together)
 //   "une phrase"   contains the exact phrase
+//   =mot           contains the WHOLE word (=SAP: SAP yes, ASAP no)
 //   a|b|c          contains at least one (OR)
-//   !mot !"phr"    does NOT contain the word / phrase
+//   !mot !"phr"    does NOT contain the word / phrase; !=mot whole-word
+//   case:          exact case & accents for all text terms (Aa chip)
 //   f:X folder:X   folder path contains X        (f:"Tasks and Projects")
 //   n:X note:X     notebook name contains X
 //   type:note|pdf  document origin
@@ -24,6 +26,9 @@ import type {SearchCriterion, SearchSort} from './librarySearch';
 export type SmartQuery = {
   criteria: SearchCriterion[];
   sort?: SearchSort;
+  // search-v2 B: `case:` in the query (or the Aa chip upstream) — every
+  // TEXT term matches exact case AND exact accents.
+  caseSensitive: boolean;
   // Human-readable echo of how the query was understood — shown under the
   // field (no syntax highlighting on e-ink; this is what builds trust).
   interpretation: string;
@@ -79,6 +84,7 @@ const PREFIXES: Record<string, string> = {
   page: 'page',
   approx: 'approx',
   ap: 'approx',
+  case: 'case',
 };
 
 export const parseSmartQuery = (q: string): SmartQuery => {
@@ -86,6 +92,7 @@ export const parseSmartQuery = (q: string): SmartQuery => {
   const parts: string[] = [];
   const words: string[] = [];
   let sort: SearchSort | undefined;
+  let caseSensitive = false;
 
   for (const raw of tokenize(q)) {
     const neg = raw.startsWith('!');
@@ -137,6 +144,13 @@ export const parseSmartQuery = (q: string): SmartQuery => {
         } else {
           parts.push(`src:? (use src:manual or src:ai)`);
         }
+      } else if (kind === 'case') {
+        // Toggle, `star:`-style: `case:` / `case:yes` → on; `case:no` → off
+        // (off is the default — the explicit no exists for chip parity).
+        caseSensitive = value.toLowerCase() !== 'no';
+        parts.push(
+          caseSensitive ? 'exact case & accents' : 'case-insensitive',
+        );
       } else if (kind === 'page') {
         // v0.75: p:first / p:last grab the doc's first / last transcribed
         // page (resolved per-doc in librarySearch); p:N stays 1-based.
@@ -171,6 +185,18 @@ export const parseSmartQuery = (q: string): SmartQuery => {
       }
       continue;
     }
+    // Whole-word term (search-v2 B): =SAP matches SAP but not ASAP;
+    // !=SAP excludes pages where SAP appears as a whole word.
+    if (tok.startsWith('=')) {
+      const w = unquote(tok.slice(1)).trim();
+      if (w.length < 2) {
+        parts.push('=? (need a word of ≥2 chars)');
+        continue;
+      }
+      criteria.push({type: neg ? 'excludeWord' : 'word', value: w});
+      parts.push(neg ? `without word: ${w}` : `word = ${w}`);
+      continue;
+    }
     // OR alternation.
     if (tok.includes('|') && !neg) {
       const alts = tok.split('|').filter(w => w.trim().length > 0);
@@ -194,5 +220,5 @@ export const parseSmartQuery = (q: string): SmartQuery => {
     parts.unshift(`all of: ${words.join(' ')}`);
   }
 
-  return {criteria, sort, interpretation: parts.join(' · ')};
+  return {criteria, sort, caseSensitive, interpretation: parts.join(' · ')};
 };

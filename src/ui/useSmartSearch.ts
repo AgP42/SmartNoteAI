@@ -6,12 +6,18 @@
 // no debounce timer — RN pauses JS timers while the host activity is
 // backgrounded (the floating-panel situation; v0.25.4 & v0.53 heartbeat
 // findings), so a setTimeout-debounced search would simply never fire.
+//
+// search-v2 A: the Library's filter CHIPS (Note/PDF, ★, Aa, Sort) feed in
+// through `extras` — criteria ANDed with the typed ones, so the chips and
+// the grammar stay ONE engine. The overlay passes no extras (no chips).
 
 import {useEffect, useRef, useState} from 'react';
 import {loadStore} from '../native/transcriptStoreIo';
 import {
   searchLibraryAdvanced,
+  type SearchCriterion,
   type SearchHit,
+  type SearchSort,
 } from '../core/store/librarySearch';
 import {parseSmartQuery} from '../core/store/smartQuery';
 
@@ -21,8 +27,20 @@ export const SEARCH_LIMIT = 60;
 
 // The one-line grammar cheat-sheet under the field (user request).
 export const GRAMMAR_HINT =
-  'word · "phrase" · a|b · !not · f:folder · n:note · p:8 · approx:word · ' +
-  'kw:tag · star: · type:note|pdf · src:manual|ai · after:2026-06 · sort:date';
+  'word · "phrase" · =exact · a|b · !not · case: · f:folder · n:note · ' +
+  'p:8 · approx:word · kw:tag · star: · type:note|pdf · src:manual|ai · ' +
+  'after:2026-06 · sort:date';
+
+// Chip-row input (search-v2 A). MUST be memoized by the caller (useMemo):
+// the effect below re-runs on its identity.
+export type SmartSearchExtras = {
+  criteria: SearchCriterion[]; // ANDed with the typed criteria
+  sort?: SearchSort; // the Sort button; a typed sort: wins
+  caseSensitive?: boolean; // the Aa chip; ORed with a typed case:
+  echo?: string; // human-readable chip echo, appended to the interpretation
+  limit?: number; // raised by "Show more" (default SEARCH_LIMIT)
+  scopePath?: string; // search-v2 C: restrict to ONE document (PageGrid)
+};
 
 export type SmartSearchState = {
   hits: SearchHit[];
@@ -41,6 +59,7 @@ export type SmartSearchState = {
 export const useSmartSearch = (
   query: string,
   debounceMs = 0,
+  extras?: SmartSearchExtras,
 ): SmartSearchState => {
   const [state, setState] = useState<SmartSearchState>({
     hits: [],
@@ -59,6 +78,30 @@ export const useSmartSearch = (
 
   useEffect(() => {
     let cancelled = false;
+    // Parse OUTSIDE the debounce: an INACTIVE query settles synchronously
+    // — no timer, and a reference bail-out below means no re-render either
+    // (search-v2 C: a pending debounce timer on a query that needed no
+    // search fired into torn-down test envs, and on device it was a
+    // pointless timer + state churn on every mount).
+    const parsed = parseSmartQuery(query);
+    const chipCrit = extras?.criteria ?? [];
+    // The typed side keeps its own threshold (a 1-char fragment stays
+    // ignored mid-typing, chips or not); an active chip searches alone.
+    const typedActive =
+      query.trim().length >= 2 && parsed.criteria.length > 0;
+    const active = typedActive || chipCrit.length > 0;
+    if (!active) {
+      setState(prev =>
+        !prev.active &&
+        prev.hits.length === 0 &&
+        prev.interp === '' &&
+        !prev.truncated &&
+        prev.zeroHint === ''
+          ? prev // already the inactive state — React bails out
+          : {hits: [], active: false, interp: '', truncated: false, zeroHint: ''},
+      );
+      return undefined;
+    }
     const run = (): void => {
       if (cancelled) {
         return;
@@ -70,31 +113,46 @@ export const useSmartSearch = (
       run();
     }
     function runSearch(): void {
-      const parsed = parseSmartQuery(query);
-      const active = query.trim().length >= 2 && parsed.criteria.length > 0;
-      const hitsP = active
-        ? loadStore().then(s =>
-            searchLibraryAdvanced(s, parsed.criteria, {
-              sort: parsed.sort ?? 'relevance',
-              limit: SEARCH_LIMIT + 1,
-            }),
-          )
-        : Promise.resolve([] as SearchHit[]);
+      const limit = extras?.limit ?? SEARCH_LIMIT;
+      const criteria = [
+        ...(typedActive ? parsed.criteria : []),
+        ...chipCrit,
+      ];
+      const hitsP = loadStore().then(s =>
+        searchLibraryAdvanced(s, criteria, {
+          // A typed sort: is more specific than the Sort button.
+          sort: parsed.sort ?? extras?.sort ?? 'relevance',
+          limit: limit + 1,
+          caseSensitive:
+            parsed.caseSensitive || extras?.caseSensitive === true,
+          scopePath: extras?.scopePath,
+        }),
+      );
       hitsP.then(hits => {
         if (!mounted.current || cancelled) {
           return;
         }
-        const over = hits.length > SEARCH_LIMIT;
+        const over = hits.length > limit;
+        const interp = !active
+          ? ''
+          : [typedActive ? parsed.interpretation : '', extras?.echo ?? '']
+              .filter(s => s.length > 0)
+              .join(' · ');
         setState({
-          hits: over ? hits.slice(0, SEARCH_LIMIT) : hits,
+          hits: over ? hits.slice(0, limit) : hits,
           active,
-          interp: active ? parsed.interpretation : '',
+          interp,
           truncated: active && over,
+          // NO "No match." prefix here — each consumer adds its own (the
+          // overlay already did, which doubled the phrase; fixed v2-A).
           zeroHint:
             active && hits.length === 0
-              ? 'No match. Bare words search your transcripts AND document ' +
+              ? 'Bare words search your transcripts AND document ' +
                 "names; a page's text is searchable once the AI has read " +
-                'it. To make a note readable, set it to Manual/Auto and Sync.'
+                'it. To make a note readable, set it to Manual/Auto and Sync.' +
+                (typedActive && chipCrit.length > 0
+                  ? ' Also check for conflicting filters (chips vs typed).'
+                  : '')
               : '',
         });
       });
@@ -105,7 +163,7 @@ export const useSmartSearch = (
         clearTimeout(timer);
       }
     };
-  }, [query, debounceMs]);
+  }, [query, debounceMs, extras]);
 
   return state;
 };

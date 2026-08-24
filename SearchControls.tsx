@@ -10,9 +10,18 @@
  * the field: a static grammar hint, then the interpretation echo of the
  * current query, then the truncation warning when the cap is hit.
  *
+ * search-v2 A (user spec 2026-08-24): a CHIP row under the field for the
+ * binary criteria — Note/PDF, ★ (3-state), Aa (exact case & accents) —
+ * plus a cycling Sort button (persisted in settings). Chips do NOT write
+ * into the text field: they emit extra criteria ANDed with the typed
+ * ones, and the interpretation echo shows the merged result. An active
+ * filter chip searches even with an empty field (★ alone = star:).
+ * Conflicts (type:note typed + PDF chip) simply AND to zero hits — both
+ * visible in the echo, no hidden merge logic.
+ *
  * All in-memory over the local store — no network, no cost.
  */
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {
   StyleSheet,
   Text,
@@ -24,8 +33,14 @@ import {
   GRAMMAR_HINT,
   SEARCH_LIMIT,
   useSmartSearch,
+  type SmartSearchExtras,
 } from './src/ui/useSmartSearch';
-import {type SearchHit} from './src/core/store/librarySearch';
+import {
+  type SearchCriterion,
+  type SearchHit,
+  type SearchSort,
+} from './src/core/store/librarySearch';
+import {readSettings, updateSettings} from './src/native/settings';
 
 type Props = {
   scale: number;
@@ -36,9 +51,60 @@ type Props = {
 // moved to src/ui/highlightSnippet (Lot 2); re-exported for old importers.
 export {highlightSnippet} from './src/ui/highlightSnippet';
 
+const SORT_CYCLE: SearchSort[] = ['relevance', 'date', 'notebook'];
+
 export default function SearchControls({scale, onResults}: Props): React.JSX.Element {
   const [query, setQuery] = useState('');
-  const {hits, active, interp, truncated} = useSmartSearch(query, 150);
+  // Filter chips — session-scoped on purpose (they reset with the screen);
+  // only the SORT choice persists (settings.librarySort).
+  const [docType, setDocType] = useState<'note' | 'pdf' | null>(null);
+  const [star, setStar] = useState<'yes' | 'no' | null>(null);
+  const [caseChip, setCaseChip] = useState<boolean>(false);
+  const [sort, setSort] = useState<SearchSort>('relevance');
+  const [limit, setLimit] = useState<number>(SEARCH_LIMIT);
+  useEffect(() => {
+    readSettings()
+      .then(s => setSort(s.librarySort ?? 'relevance'))
+      .catch(() => {});
+  }, []);
+
+  // Any query/filter change collapses a raised "Show more" limit.
+  useEffect(() => {
+    setLimit(SEARCH_LIMIT);
+  }, [query, docType, star, caseChip]);
+
+  // Memoized — useSmartSearch re-runs on this object's identity.
+  const extras = useMemo<SmartSearchExtras>(() => {
+    const criteria: SearchCriterion[] = [];
+    const echo: string[] = [];
+    if (docType !== null) {
+      criteria.push({type: 'doctype', value: docType});
+      echo.push(`type = ${docType}`);
+    }
+    if (star !== null) {
+      criteria.push({type: 'starred', value: star});
+      echo.push(star === 'yes' ? '★ starred' : 'not starred');
+    }
+    if (caseChip) {
+      echo.push('exact case & accents');
+    }
+    if (sort !== 'relevance') {
+      echo.push(`sort: ${sort}`);
+    }
+    return {
+      criteria,
+      sort,
+      caseSensitive: caseChip,
+      echo: echo.join(' · '),
+      limit,
+    };
+  }, [docType, star, caseChip, sort, limit]);
+
+  const {hits, active, interp, truncated, zeroHint} = useSmartSearch(
+    query,
+    150,
+    extras,
+  );
 
   // Relay to the parent (LibraryScreen renders the results itself).
   useEffect(() => {
@@ -47,9 +113,32 @@ export default function SearchControls({scale, onResults}: Props): React.JSX.Ele
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hits, active]);
 
+  const cycleSort = (): void => {
+    const next =
+      SORT_CYCLE[(SORT_CYCLE.indexOf(sort) + 1) % SORT_CYCLE.length];
+    setSort(next);
+    updateSettings({librarySort: next}).catch(() => {});
+  };
+
   const fs = {fontSize: 14 * scale};
   const sm = {fontSize: 12 * scale};
   const xs = {fontSize: 10.5 * scale};
+
+  // One visual language: inverted video = chip active (like every armed
+  // confirm in the app).
+  const chip = (
+    label: string,
+    isOn: boolean,
+    onPress: () => void,
+  ): React.JSX.Element => (
+    <TouchableOpacity
+      onPress={onPress}
+      style={[styles.chip, isOn && styles.chipOn]}>
+      <Text style={[styles.chipText, sm, isOn && styles.chipTextOn]}>
+        {label}
+      </Text>
+    </TouchableOpacity>
+  );
 
   return (
     <View>
@@ -71,7 +160,24 @@ export default function SearchControls({scale, onResults}: Props): React.JSX.Ele
           </TouchableOpacity>
         ) : null}
       </View>
-      <Text style={[styles.hint, xs]} numberOfLines={2}>
+      <View style={styles.chipsRow}>
+        {chip('Note', docType === 'note', () =>
+          setDocType(docType === 'note' ? null : 'note'),
+        )}
+        {chip('PDF', docType === 'pdf', () =>
+          setDocType(docType === 'pdf' ? null : 'pdf'),
+        )}
+        {/* 3-state: off → starred only → not starred → off */}
+        {chip(
+          star === 'no' ? 'no ★' : star === 'yes' ? '★ only' : '★',
+          star !== null,
+          () => setStar(star === null ? 'yes' : star === 'yes' ? 'no' : null),
+        )}
+        {chip('Aa', caseChip, () => setCaseChip(!caseChip))}
+        <View style={styles.chipSpacer} />
+        {chip(`Sort: ${sort}`, false, cycleSort)}
+      </View>
+      <Text style={[styles.hint, xs]} numberOfLines={3}>
         {GRAMMAR_HINT}
       </Text>
       {interp.length > 0 ? (
@@ -79,11 +185,22 @@ export default function SearchControls({scale, onResults}: Props): React.JSX.Ele
           → {interp}
         </Text>
       ) : null}
+      {active && hits.length === 0 && zeroHint.length > 0 ? (
+        <Text style={[styles.interp, sm]}>No match. {zeroHint}</Text>
+      ) : null}
       {truncated ? (
-        <Text style={[styles.warn, sm]}>
-          ⚠ Showing the first {SEARCH_LIMIT} matches only. Refine your query
-          to see the rest.
-        </Text>
+        <View style={styles.moreRow}>
+          <Text style={[styles.warn, sm, styles.moreText]}>
+            ⚠ Showing the first {limit} matches only.
+          </Text>
+          <TouchableOpacity
+            onPress={() => setLimit(limit + SEARCH_LIMIT)}
+            style={styles.chip}>
+            <Text style={[styles.chipText, sm]}>
+              Show {SEARCH_LIMIT} more
+            </Text>
+          </TouchableOpacity>
+        </View>
       ) : null}
     </View>
   );
@@ -108,6 +225,32 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   clearText: {color: '#000000', fontWeight: '700'},
+  chipsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+  },
+  chipSpacer: {flex: 1},
+  chip: {
+    borderWidth: 1,
+    borderColor: '#000000',
+    borderRadius: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    backgroundColor: '#ffffff',
+  },
+  chipOn: {backgroundColor: '#000000'},
+  chipText: {color: '#000000', fontWeight: '600'},
+  chipTextOn: {color: '#ffffff'},
+  moreRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 6,
+  },
+  moreText: {flexShrink: 1},
   hint: {color: '#000000', opacity: 0.55, marginTop: 4},
   interp: {color: '#000000', opacity: 0.75, marginTop: 4},
   warn: {color: '#000000', fontWeight: '700', marginTop: 6},

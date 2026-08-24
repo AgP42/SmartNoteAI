@@ -391,3 +391,164 @@ describe('document-name hits (user decision 2026-08-16)', () => {
     expect(r[0].snippet).toBe('(document name)');
   });
 });
+
+describe('search-v2 B: whole-word (=) and case-sensitive mode', () => {
+  const build = () => {
+    const s = emptyStore();
+    upsertPage(s, '/Note/Pro/Work.note', 0, entry('Migration SAP planifiée, échange ASAP avec l’équipe'), 1);
+    upsertPage(s, '/Note/Pro/Work.note', 1, entry('installer whatsapp sur la tablette'), 1);
+    upsertPage(s, '/Note/Perso/Cafe.note', 0, entry('le Café de la gare, café serré'), 1);
+    return s;
+  };
+
+  it('word: =SAP matches SAP but neither ASAP nor whatsapp', () => {
+    const r = searchLibraryAdvanced(build(), [{type: 'word', value: 'SAP'}]);
+    expect(r).toHaveLength(1);
+    expect(r[0].page).toBe(0);
+    // …whereas plain contains matches all three occurrences' pages.
+    expect(base(build(), 'sap')).toHaveLength(2);
+  });
+
+  it('word stays accent/case-insensitive by default (=cafe finds Café)', () => {
+    const r = searchLibraryAdvanced(build(), [{type: 'word', value: 'cafe'}]);
+    // Two hits, both on Cafe.note: the doc is NAMED Cafe → name hit on
+    // top (word-boundary on the name too), then the content hit (Café).
+    expect(r).toHaveLength(2);
+    expect(r[0].snippet).toBe('(document name)');
+    expect(r.every(h => h.path === '/Note/Perso/Cafe.note')).toBe(true);
+  });
+
+  it('word counts occurrences for ranking', () => {
+    const s = emptyStore();
+    upsertPage(s, '/a.note', 0, entry('sol sol sol'), 1);
+    upsertPage(s, '/b.note', 0, entry('sol solfège'), 1);
+    const r = searchLibraryAdvanced(s, [{type: 'word', value: 'sol'}]);
+    expect(r.map(h => h.path)).toEqual(['/a.note', '/b.note']);
+  });
+
+  it('excludeWord: !=SAP keeps the ASAP page, drops the SAP page', () => {
+    const r = searchLibraryAdvanced(build(), [
+      {type: 'contains', value: 'asap sap'},
+      {type: 'excludeWord', value: 'XXXX'},
+    ]);
+    expect(r.map(h => h.page)).toEqual([0]); // no-op exclude keeps it
+    const r2 = searchLibraryAdvanced(build(), [
+      {type: 'contains', value: 'asap'},
+      {type: 'excludeWord', value: 'SAP'},
+    ]);
+    expect(r2).toHaveLength(0); // page 0 has the whole word SAP → dropped
+  });
+
+  it('word matches the DOCUMENT NAME on word boundaries', () => {
+    const s = emptyStore();
+    upsertPage(s, '/Note/SAP Notes.note', 0, entry('du texte'), 1);
+    upsertPage(s, '/Note/ASAP list.note', 0, entry('du texte'), 1);
+    const r = searchLibraryAdvanced(s, [{type: 'word', value: 'sap'}]);
+    expect(r).toHaveLength(1);
+    expect(r[0].snippet).toBe('(document name)');
+    expect(r[0].path).toBe('/Note/SAP Notes.note');
+  });
+
+  it('word suppresses META hits (needsText)', () => {
+    const s = build();
+    s.docs['/Note/Pro/Work.note'].stars = [5]; // unread starred page
+    const r = searchLibraryAdvanced(s, [
+      {type: 'starred', value: 'yes'},
+      {type: 'word', value: 'sap'},
+    ]);
+    expect(r.every(h => !h.snippet.includes('not read yet'))).toBe(true);
+  });
+
+  it('caseSensitive: SAP ≠ sap, café ≠ cafe — exactly as typed', () => {
+    const cs = {caseSensitive: true};
+    expect(
+      searchLibraryAdvanced(build(), [{type: 'word', value: 'SAP'}], cs),
+    ).toHaveLength(1);
+    expect(
+      searchLibraryAdvanced(build(), [{type: 'word', value: 'sap'}], cs),
+    ).toHaveLength(0);
+    expect(
+      searchLibraryAdvanced(build(), [{type: 'contains', value: 'Café'}], cs),
+    ).toHaveLength(1);
+    expect(
+      searchLibraryAdvanced(build(), [{type: 'contains', value: 'cafe'}], cs),
+    ).toHaveLength(0);
+    expect(
+      searchLibraryAdvanced(build(), [{type: 'phrase', value: 'Café de la gare'}], cs),
+    ).toHaveLength(1);
+    expect(
+      searchLibraryAdvanced(build(), [{type: 'phrase', value: 'café de la gare'}], cs),
+    ).toHaveLength(0);
+  });
+
+  it('caseSensitive: approx and scope filters stay insensitive', () => {
+    const cs = {caseSensitive: true};
+    // approx is fuzzy by nature — CAFE still reaches Café.
+    expect(
+      searchLibraryAdvanced(build(), [{type: 'approx', value: 'CAFE'}], cs),
+    ).toHaveLength(1);
+    // n: scope keeps matching case-free.
+    expect(
+      searchLibraryAdvanced(
+        build(),
+        [
+          {type: 'contains', value: 'Café'},
+          {type: 'notebook', value: 'cafe'},
+        ],
+        cs,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('caseSensitive: document-name hits match exactly as typed', () => {
+    const s = emptyStore();
+    upsertPage(s, '/Note/BUJO plan.note', 0, entry('du texte'), 1);
+    expect(
+      searchLibraryAdvanced(s, [{type: 'contains', value: 'bujo'}], {
+        caseSensitive: true,
+      }),
+    ).toHaveLength(0);
+    expect(
+      searchLibraryAdvanced(s, [{type: 'contains', value: 'BUJO'}], {
+        caseSensitive: true,
+      }),
+    ).toHaveLength(1);
+  });
+});
+
+describe('search-v2 C: scopePath (in-document search)', () => {
+  const build = () => {
+    const s = emptyStore();
+    upsertPage(s, '/Note/A.note', 0, entry('budget alpha'), 1);
+    upsertPage(s, '/Note/A.note', 3, entry('rien ici'), 1);
+    upsertPage(s, '/Note/Budget.note', 0, entry('budget beta'), 1);
+    return s;
+  };
+
+  it('only the scoped document is searched', () => {
+    const r = searchLibraryAdvanced(build(), [{type: 'contains', value: 'budget'}], {
+      scopePath: '/Note/A.note',
+    });
+    expect(r).toHaveLength(1);
+    expect(r[0].path).toBe('/Note/A.note');
+    expect(r[0].page).toBe(0);
+  });
+
+  it('name hits are disabled in scoped mode (you are IN the doc)', () => {
+    const r = searchLibraryAdvanced(build(), [{type: 'contains', value: 'budget'}], {
+      scopePath: '/Note/Budget.note',
+    });
+    expect(r).toHaveLength(1); // the content hit only, no "(document name)"
+    expect(r[0].snippet).not.toBe('(document name)');
+  });
+
+  it('meta hits still work within the scope (star: on an unread page)', () => {
+    const s = build();
+    s.docs['/Note/A.note'].stars = [5];
+    s.docs['/Note/Budget.note'].stars = [7];
+    const r = searchLibraryAdvanced(s, [{type: 'starred', value: 'yes'}], {
+      scopePath: '/Note/A.note',
+    });
+    expect(r.map(h => [h.path, h.page])).toEqual([['/Note/A.note', 5]]);
+  });
+});
