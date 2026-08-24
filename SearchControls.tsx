@@ -41,6 +41,10 @@ import {
   type SearchSort,
 } from './src/core/store/librarySearch';
 import {readSettings, updateSettings} from './src/native/settings';
+import {
+  SearchHistoryList,
+  useSearchHistory,
+} from './src/ui/searchHistory';
 
 type Props = {
   scale: number;
@@ -48,6 +52,9 @@ type Props = {
   // button-size setting like every other tappable chip in the app.
   btnScale: number;
   onResults: (hits: SearchHit[], active: boolean) => void;
+  // v1.0.53 search history: the parent commits the CURRENT query when the
+  // user acts on a result row (it owns those handlers, not this field).
+  onQuery?: (q: string) => void;
 };
 
 // Bold every token of `snippet` that matches one of the highlight terms —
@@ -56,8 +63,14 @@ export {highlightSnippet} from './src/ui/highlightSnippet';
 
 const SORT_CYCLE: SearchSort[] = ['relevance', 'date', 'notebook'];
 
-export default function SearchControls({scale, btnScale, onResults}: Props): React.JSX.Element {
+export default function SearchControls({
+  scale,
+  btnScale,
+  onResults,
+  onQuery,
+}: Props): React.JSX.Element {
   const [query, setQuery] = useState('');
+  const {hist, histOpen, onFieldFocus, closeHistory} = useSearchHistory();
   // Filter chips — session-scoped on purpose (they reset with the screen);
   // only the SORT choice persists (settings.librarySort).
   const [docType, setDocType] = useState<'note' | 'pdf' | null>(null);
@@ -116,6 +129,12 @@ export default function SearchControls({scale, btnScale, onResults}: Props): Rea
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hits, active]);
 
+  // Mirror the raw query up for the history commit (see Props.onQuery).
+  useEffect(() => {
+    onQuery?.(query);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query]);
+
   const cycleSort = (): void => {
     const next =
       SORT_CYCLE[(SORT_CYCLE.indexOf(sort) + 1) % SORT_CYCLE.length];
@@ -151,25 +170,32 @@ export default function SearchControls({scale, btnScale, onResults}: Props): Rea
 
   return (
     <View>
+      {/* v1.0.53 (user): the filter chips sit at the END of the field's
+          row; only the Sort button keeps its own line. */}
       <View style={styles.baseRow}>
         <TextInput
           style={[styles.input, styles.baseInput, fs]}
           value={query}
-          onChangeText={setQuery}
+          onChangeText={t => {
+            setQuery(t);
+            closeHistory();
+          }}
+          onFocus={onFieldFocus}
           autoCapitalize="none"
           autoCorrect={false}
           placeholder="🔍 Search every transcript…"
         />
         {query.length > 0 ? (
           <TouchableOpacity
-            onPress={() => setQuery('')}
+            onPress={() => {
+              setQuery('');
+              closeHistory();
+            }}
             style={styles.clearBtn}
             hitSlop={{top: 8, bottom: 8, left: 8, right: 8}}>
             <Text style={[styles.clearText, sm]}>✕</Text>
           </TouchableOpacity>
         ) : null}
-      </View>
-      <View style={styles.chipsRow}>
         {chip('Note', docType === 'note', () =>
           setDocType(docType === 'note' ? null : 'note'),
         )}
@@ -183,8 +209,26 @@ export default function SearchControls({scale, btnScale, onResults}: Props): Rea
           () => setStar(star === null ? 'yes' : star === 'yes' ? 'no' : null),
         )}
         {chip('Aa', caseChip, () => setCaseChip(!caseChip))}
+      </View>
+      {histOpen ? (
+        <SearchHistoryList
+          history={hist}
+          scale={scale}
+          onPick={h => {
+            setQuery(h);
+            closeHistory();
+          }}
+        />
+      ) : null}
+      <View style={styles.chipsRow}>
         <View style={styles.chipSpacer} />
-        {chip(`Sort: ${sort}`, false, cycleSort)}
+        {/* "occurrences" is what the relevance score really is: the count
+            of term occurrences in the page (name matches on top). */}
+        {chip(
+          `Sort: ${sort === 'relevance' ? 'occurrences' : sort}`,
+          false,
+          cycleSort,
+        )}
       </View>
       <Text style={[styles.hint, xs]} numberOfLines={3}>
         {GRAMMAR_HINT}
@@ -230,8 +274,10 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     color: '#000000',
   },
-  baseRow: {flexDirection: 'row', alignItems: 'center', gap: 6},
-  baseInput: {flex: 1},
+  // flexWrap + minWidth: at big button scales the chips wrap under the
+  // field instead of crushing it.
+  baseRow: {flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap'},
+  baseInput: {flex: 1, minWidth: 150},
   clearBtn: {
     borderWidth: 1,
     borderColor: '#000000',

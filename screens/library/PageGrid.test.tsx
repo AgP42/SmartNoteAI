@@ -14,6 +14,18 @@ import {BLANK_SRC_LABEL} from '../../src/ui/labels';
 jest.mock('../../src/native/transcriptStoreIo', () => ({
   loadStore: async () => ({v: 1, docs: {}}),
 }));
+// The search-history plumbing reaches settings (sn-plugin-lib again) —
+// mock the whole UI module; a dedicated test drives the real hook.
+jest.mock('../../src/ui/searchHistory', () => ({
+  commitSearchHistory: jest.fn(),
+  useSearchHistory: () => ({
+    hist: [],
+    histOpen: false,
+    onFieldFocus: jest.fn(),
+    closeHistory: jest.fn(),
+  }),
+  SearchHistoryList: () => null,
+}));
 import {
   flatText as texts,
   pressByText as press,
@@ -92,6 +104,55 @@ describe('PageGrid smoke', () => {
 describe('PageGrid in-doc search (search-v2 C)', () => {
   // Feed the mocked store the SAME doc the grid displays, page 0 only.
   const storeMock = jest.requireMock('../../src/native/transcriptStoreIo');
+  const histMock = jest.requireMock('../../src/ui/searchHistory');
+
+  it('shows the grammar reminder under the search field', () => {
+    const r = render(baseProps());
+    expect(texts(r)).toContain('=exact'); // a GRAMMAR_HINT fragment
+  });
+
+  it('tapping a tile outside a search does NOT commit any history', () => {
+    histMock.commitSearchHistory.mockClear();
+    const p = baseProps();
+    const r = render(p);
+    press(r, 'premier contenu lu');
+    expect(p.openPage).toHaveBeenCalledWith(0);
+    expect(histMock.commitSearchHistory).not.toHaveBeenCalled();
+  });
+
+  it('tapping a MATCHED tile commits the query to the search history', async () => {
+    jest.useFakeTimers();
+    try {
+      histMock.commitSearchHistory.mockClear();
+      storeMock.loadStore = async () => ({
+        v: 1,
+        docs: {
+          '/Note/Work/meeting.note': {
+            pages: {
+              '0': {text: 'premier contenu lu', source: 'mistral-ocr', at: 1, hash: ''},
+            },
+          },
+        },
+      });
+      const p = baseProps();
+      const r = render(p);
+      const input = r.root.findAllByProps({
+        placeholder: '🔍 Search in this document…',
+      })[0];
+      await act(async () => {
+        input.props.onChangeText('premier');
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(200);
+        await Promise.resolve();
+      });
+      press(r, 'premier');
+      expect(histMock.commitSearchHistory).toHaveBeenCalledWith('premier');
+      expect(p.openPage).toHaveBeenCalledWith(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it('typing filters the tiles to matching pages, with a match count', async () => {
     jest.useFakeTimers();

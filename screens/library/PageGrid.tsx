@@ -15,8 +15,13 @@ import {
 } from 'react-native';
 
 import {SRC_LABEL, BLANK_SRC_LABEL} from '../../src/ui/labels';
-import {useSmartSearch} from '../../src/ui/useSmartSearch';
+import {GRAMMAR_HINT, useSmartSearch} from '../../src/ui/useSmartSearch';
 import {highlightSnippet} from '../../src/ui/highlightSnippet';
+import {
+  commitSearchHistory,
+  SearchHistoryList,
+  useSearchHistory,
+} from '../../src/ui/searchHistory';
 import type {TranscriptSource as StoreSource} from '../../src/core/store/transcriptStore';
 import type {ExportFormat} from '../../src/native/exporter';
 import {makeTheme} from '../../src/ui/theme';
@@ -111,6 +116,7 @@ function PageGrid({
   React.useEffect(() => {
     setQ('');
   }, [browseDoc]);
+  const {hist, histOpen, onFieldFocus, closeHistory} = useSearchHistory();
   const searchExtras = React.useMemo(
     () => ({criteria: [], scopePath: browseDoc}),
     [browseDoc],
@@ -152,19 +158,26 @@ function PageGrid({
             removeClippedSubviews
             renderItem={({item: t}) => (
               <TouchableOpacity
-                onPress={() =>
-                  exportSel !== null
-                    ? setExportSel(prev => {
-                        const next = new Set(prev);
-                        if (next.has(t.page)) {
-                          next.delete(t.page);
-                        } else {
-                          next.add(t.page);
-                        }
-                        return next;
-                      })
-                    : openPage(t.page)
-                }
+                onPress={() => {
+                  if (exportSel !== null) {
+                    setExportSel(prev => {
+                      const next = new Set(prev);
+                      if (next.has(t.page)) {
+                        next.delete(t.page);
+                      } else {
+                        next.add(t.page);
+                      }
+                      return next;
+                    });
+                    return;
+                  }
+                  if (searchOn && hitByPage.has(t.page)) {
+                    // Acting on a search result commits the query to the
+                    // shared search history (same rule as the Library).
+                    commitSearchHistory(q);
+                  }
+                  openPage(t.page);
+                }}
                 style={[
                   styles.pageTile,
                   // v0.80.0 (audit): tile height follows the text scale so
@@ -208,20 +221,43 @@ function PageGrid({
               <TextInput
                 style={[local.searchInput, {fontSize: 14 * scale}]}
                 value={q}
-                onChangeText={setQ}
+                onChangeText={t => {
+                  setQ(t);
+                  closeHistory();
+                }}
+                onFocus={onFieldFocus}
                 autoCapitalize="none"
                 autoCorrect={false}
                 placeholder="🔍 Search in this document…"
               />
               {q.length > 0 ? (
                 <TouchableOpacity
-                  onPress={() => setQ('')}
+                  onPress={() => {
+                    setQ('');
+                    closeHistory();
+                  }}
                   style={local.searchClear}
                   hitSlop={{top: 8, bottom: 8, left: 8, right: 8}}>
                   <Text style={local.searchClearText}>✕</Text>
                 </TouchableOpacity>
               ) : null}
             </View>
+            {histOpen ? (
+              <SearchHistoryList
+                history={hist}
+                scale={scale}
+                onPick={h => {
+                  setQ(h);
+                  closeHistory();
+                }}
+              />
+            ) : null}
+            {/* v1.0.53 (user): same grammar reminder as the Library field. */}
+            <Text
+              style={[local.hint, {fontSize: 10.5 * scale}]}
+              numberOfLines={3}>
+              {GRAMMAR_HINT}
+            </Text>
             {searchOn && interp.length > 0 ? (
               <Text style={[styles.modelNote, {fontSize: 12 * scale}]}>
                 → {interp}
@@ -404,6 +440,7 @@ const local = StyleSheet.create({
     paddingVertical: 8,
   },
   searchClearText: {color: '#000000', fontWeight: '700'},
+  hint: {color: '#000000', opacity: 0.55, marginTop: 4},
   pageTileOff: {borderColor: '#aaaaaa', borderStyle: 'dashed'},
   pageTileSel: {borderWidth: 3, borderColor: '#000000'},
   // FlatList rows (3 columns): same 10px gutters the flexWrap grid had.

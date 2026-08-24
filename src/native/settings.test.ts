@@ -103,6 +103,23 @@ describe('load (once per session)', () => {
   it('yields {} when nothing is readable anywhere', async () => {
     expect(await mod.readSettings()).toEqual({});
   });
+
+  it('sanitizes searchHistory: strings only, trimmed, ≥2 chars, capped at 10', async () => {
+    serveFiles({
+      [PRIV]: JSON.stringify({
+        searchHistory: [
+          '  =SAP  ',
+          'x', // under the threshold — dropped
+          42, // not a string — dropped
+          ...Array.from({length: 12}, (_, i) => `query ${i}`),
+        ],
+      }),
+    });
+    const s = await mod.readSettings();
+    expect(s.searchHistory).toHaveLength(10);
+    expect(s.searchHistory?.[0]).toBe('=SAP');
+    expect(s.searchHistory).not.toContain('x');
+  });
 });
 
 describe('read failure ≠ absence (re-audit 2026-07-19 S1)', () => {

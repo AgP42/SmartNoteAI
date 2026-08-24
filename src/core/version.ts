@@ -2,5 +2,5 @@
 // any bug report needs. Kept in step with PluginConfig.json by a test that
 // reads both and fails if they diverge — so a release bump cannot silently
 // leave this behind.
-export const APP_VERSION = '1.0.52';
-export const APP_VERSION_CODE = '361';
+export const APP_VERSION = '1.0.53';
+export const APP_VERSION_CODE = '362';

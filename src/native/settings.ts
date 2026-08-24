@@ -24,6 +24,10 @@ import {CONFIG_DIR, readTextFileUtf8} from './fs';
 import {writeTextAtomic} from './fs';
 import {makeWriteQueue} from '../core/util/writeQueue';
 import type {QuickActionItem} from '../core/actions/quickActions';
+import {
+  SEARCH_HISTORY_MAX,
+  SEARCH_HISTORY_MAX_LEN,
+} from '../core/store/searchHistory';
 import {sanitizeAutoTargets, type AutoTarget} from '../core/store/autoEngine';
 import {
   sanitizeAgents,
@@ -74,6 +78,10 @@ export type Settings = {
   // search-v2 A: the Library sort button (cycles relevance/date/notebook).
   // Persisted — unlike the filter chips, which reset on every entry.
   librarySort?: 'relevance' | 'date' | 'notebook';
+  // Search history (user request 2026-08-24): last typed Library/PageGrid
+  // queries, newest first, committed when the user acts on a result.
+  // ONE writer: commitSearchHistory (src/ui/searchHistory).
+  searchHistory?: string[];
   // User-configurable quick actions (edit via export/import or config).
   quickActions?: QuickActionItem[];
   // v0.81 (user): the lasso is a transverse MODE, not an agent. Two fields:
@@ -136,6 +144,16 @@ export const sanitizeSettings = (obj: unknown): Settings => {
     o.librarySort === 'notebook'
   ) {
     s.librarySort = o.librarySort;
+  }
+  if (Array.isArray(o.searchHistory)) {
+    const sh = o.searchHistory
+      .filter((x): x is string => typeof x === 'string')
+      .map(x => x.trim())
+      .filter(x => x.length >= 2 && x.length <= SEARCH_HISTORY_MAX_LEN)
+      .slice(0, SEARCH_HISTORY_MAX);
+    if (sh.length > 0) {
+      s.searchHistory = sh;
+    }
   }
   // v0.38: prompt blocks (blockId -> string override).
   if (o.promptBlocks && typeof o.promptBlocks === 'object') {

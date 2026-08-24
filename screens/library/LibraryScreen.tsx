@@ -38,6 +38,7 @@ import {
 } from '../../src/core/store/transcriptStore';
 import {type SearchHit} from '../../src/core/store/librarySearch';
 import SearchControls from '../../SearchControls';
+import {commitSearchHistory} from '../../src/ui/searchHistory';
 import ActivityBanner from '../../src/ui/ActivityBanner';
 import {setActivity} from '../../src/native/activity';
 import {mdToPlain} from '../../src/core/text/markdown';
@@ -492,6 +493,9 @@ function LibraryScreen({
   // progress (base ≥2 chars or ≥1 advanced criterion) → show results, not
   // the folder browser.
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
+  // v1.0.53 search history: the query currently in the field, committed
+  // when the user acts on a result row (open / go to page / add).
+  const searchQueryRef = useRef('');
   const [searchActive, setSearchActive] = useState<boolean>(false);
   const [pageImg, setPageImg] = useState<string | null>(null);
   // v0.60.1: renders are HOST-BOUND (generateNotePng needs the NOTE app,
@@ -2790,6 +2794,9 @@ function LibraryScreen({
             );
             setSearchActive(a);
           }}
+          onQuery={q => {
+            searchQueryRef.current = q;
+          }}
         />
         {searchActive ? (
           <SearchHitsList
@@ -2798,9 +2805,20 @@ function LibraryScreen({
             agents={pickerAgents}
             scale={scale}
             btnScale={btnScale}
-            onOpenHit={openHit}
-            onGoToPage={goToNotePage}
-            onAddContext={onAddContext}
+            // Acting on a result commits the query to the search history
+            // (user decision 2026-08-24: not on keystrokes, on USE).
+            onOpenHit={h => {
+              commitSearchHistory(searchQueryRef.current);
+              openHit(h);
+            }}
+            onGoToPage={(p, pg) => {
+              commitSearchHistory(searchQueryRef.current);
+              goToNotePage(p, pg);
+            }}
+            onAddContext={(t, o) => {
+              commitSearchHistory(searchQueryRef.current);
+              onAddContext(t, o);
+            }}
           />
         ) : (
           <>
