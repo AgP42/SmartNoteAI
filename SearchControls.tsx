@@ -44,6 +44,9 @@ import {readSettings, updateSettings} from './src/native/settings';
 
 type Props = {
   scale: number;
+  // v1.0.52 (device feedback: "hyper dur à chopper"): the chips follow the
+  // button-size setting like every other tappable chip in the app.
+  btnScale: number;
   onResults: (hits: SearchHit[], active: boolean) => void;
 };
 
@@ -53,7 +56,7 @@ export {highlightSnippet} from './src/ui/highlightSnippet';
 
 const SORT_CYCLE: SearchSort[] = ['relevance', 'date', 'notebook'];
 
-export default function SearchControls({scale, onResults}: Props): React.JSX.Element {
+export default function SearchControls({scale, btnScale, onResults}: Props): React.JSX.Element {
   const [query, setQuery] = useState('');
   // Filter chips — session-scoped on purpose (they reset with the screen);
   // only the SORT choice persists (settings.librarySort).
@@ -100,7 +103,7 @@ export default function SearchControls({scale, onResults}: Props): React.JSX.Ele
     };
   }, [docType, star, caseChip, sort, limit]);
 
-  const {hits, active, interp, truncated, zeroHint} = useSmartSearch(
+  const {hits, active, interp, truncated, busy, zeroHint} = useSmartSearch(
     query,
     150,
     extras,
@@ -126,6 +129,11 @@ export default function SearchControls({scale, onResults}: Props): React.JSX.Ele
 
   // One visual language: inverted video = chip active (like every armed
   // confirm in the app).
+  const bp = {
+    paddingHorizontal: 12 * btnScale,
+    paddingVertical: 8 * btnScale,
+  };
+  const bf = {fontSize: 13 * btnScale};
   const chip = (
     label: string,
     isOn: boolean,
@@ -133,8 +141,9 @@ export default function SearchControls({scale, onResults}: Props): React.JSX.Ele
   ): React.JSX.Element => (
     <TouchableOpacity
       onPress={onPress}
-      style={[styles.chip, isOn && styles.chipOn]}>
-      <Text style={[styles.chipText, sm, isOn && styles.chipTextOn]}>
+      hitSlop={{top: 8, bottom: 8, left: 6, right: 6}}
+      style={[styles.chip, bp, isOn && styles.chipOn]}>
+      <Text style={[styles.chipText, bf, isOn && styles.chipTextOn]}>
         {label}
       </Text>
     </TouchableOpacity>
@@ -183,9 +192,15 @@ export default function SearchControls({scale, onResults}: Props): React.JSX.Ele
       {interp.length > 0 ? (
         <Text style={[styles.interp, sm]} numberOfLines={2}>
           → {interp}
+          {busy ? '   ⏳ searching…' : ''}
         </Text>
       ) : null}
-      {active && hits.length === 0 && zeroHint.length > 0 ? (
+      {busy && hits.length > 0 ? (
+        <Text style={[styles.interp, sm]}>
+          (the list below is still the PREVIOUS query's results)
+        </Text>
+      ) : null}
+      {active && !busy && hits.length === 0 && zeroHint.length > 0 ? (
         <Text style={[styles.interp, sm]}>No match. {zeroHint}</Text>
       ) : null}
       {truncated ? (
@@ -195,8 +210,8 @@ export default function SearchControls({scale, onResults}: Props): React.JSX.Ele
           </Text>
           <TouchableOpacity
             onPress={() => setLimit(limit + SEARCH_LIMIT)}
-            style={styles.chip}>
-            <Text style={[styles.chipText, sm]}>
+            style={[styles.chip, bp]}>
+            <Text style={[styles.chipText, bf]}>
               Show {SEARCH_LIMIT} more
             </Text>
           </TouchableOpacity>
@@ -237,8 +252,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#000000',
     borderRadius: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
     backgroundColor: '#ffffff',
   },
   chipOn: {backgroundColor: '#000000'},

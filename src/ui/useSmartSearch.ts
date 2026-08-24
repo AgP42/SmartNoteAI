@@ -47,6 +47,11 @@ export type SmartSearchState = {
   active: boolean; // a real query is running (≥2 chars, ≥1 criterion)
   interp: string; // the interpretation echo ('' when inactive)
   truncated: boolean;
+  // v1.0.52 (device feedback): the scan + e-ink render take SECONDS on a
+  // large store, during which the PREVIOUS list stays on screen and reads
+  // as the answer ("=SAP still returns ASAP"). busy=true from the moment
+  // a new query is accepted until its hits land — the UI says so.
+  busy: boolean;
   // v0.65.1 (user: "f:refl → aucun résultat" on a never-synced folder):
   // an ACTIVE query with zero hits explains WHY instead of a silent
   // void — the search only covers TRANSCRIBED pages.
@@ -66,6 +71,7 @@ export const useSmartSearch = (
     active: false,
     interp: '',
     truncated: false,
+    busy: false,
     zeroHint: '',
   });
   const mounted = useRef(true);
@@ -96,12 +102,34 @@ export const useSmartSearch = (
         prev.hits.length === 0 &&
         prev.interp === '' &&
         !prev.truncated &&
+        !prev.busy &&
         prev.zeroHint === ''
           ? prev // already the inactive state — React bails out
-          : {hits: [], active: false, interp: '', truncated: false, zeroHint: ''},
+          : {
+              hits: [],
+              active: false,
+              interp: '',
+              truncated: false,
+              busy: false,
+              zeroHint: '',
+            },
       );
       return undefined;
     }
+    // Immediate feedback (parse is synchronous): show the NEW query's
+    // interpretation and flag the stale list as updating, before the
+    // debounce + scan + render seconds even start.
+    const chipEcho = extras?.echo ?? '';
+    const freshInterp = [typedActive ? parsed.interpretation : '', chipEcho]
+      .filter(sPart => sPart.length > 0)
+      .join(' · ');
+    setState(prev => ({
+      ...prev,
+      active: true,
+      busy: true,
+      interp: freshInterp,
+      zeroHint: '',
+    }));
     const run = (): void => {
       if (cancelled) {
         return;
@@ -133,16 +161,12 @@ export const useSmartSearch = (
           return;
         }
         const over = hits.length > limit;
-        const interp = !active
-          ? ''
-          : [typedActive ? parsed.interpretation : '', extras?.echo ?? '']
-              .filter(s => s.length > 0)
-              .join(' · ');
         setState({
           hits: over ? hits.slice(0, limit) : hits,
           active,
-          interp,
+          interp: freshInterp,
           truncated: active && over,
+          busy: false,
           // NO "No match." prefix here — each consumer adds its own (the
           // overlay already did, which doubled the phrase; fixed v2-A).
           zeroHint:

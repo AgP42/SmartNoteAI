@@ -32,6 +32,10 @@ export type SearchHit = {
   snippet: string;
   at: number; // entry timestamp (for date sort; 0 on meta hits)
   terms: string[]; // positive terms/phrases that matched (for highlighting)
+  // search-v2: whole-word (=) targets — highlighted on EXACT token match
+  // only, so "=SAP" does not bold the ASAP inside a matching page's
+  // snippet (device feedback 2026-08-24: that bolding read as a match).
+  exactTerms?: string[];
 };
 
 // Advanced search: a list of criteria, each a (type, value), all ANDed.
@@ -526,14 +530,19 @@ export const searchLibraryAdvanced = (
   // Highlighting itself stays accent/case-insensitive even in cs mode
   // (highlightSnippet normalizes both sides — bolding is cosmetic).
   const highlight: string[] = [];
+  const exactHighlight: string[] = [];
   for (const c of crit) {
     if (c.type === 'contains' || c.type === 'any') {
       for (const w of searchWords(deaccentLower(c.value))) {
         if (!highlight.includes(w)) highlight.push(w);
       }
-    } else if (c.type === 'phrase' || c.type === 'word') {
+    } else if (c.type === 'phrase') {
       const p = deaccentLower(c.value).trim().replace(/\s+/g, ' ');
       if (p.length >= 2 && !highlight.includes(p)) highlight.push(p);
+    } else if (c.type === 'word') {
+      // Whole-word targets bold EXACT tokens only (see SearchHit.exactTerms).
+      const p = deaccentLower(c.value).trim();
+      if (p.length >= 2 && !exactHighlight.includes(p)) exactHighlight.push(p);
     }
   }
   // Compile ONCE per query — the per-page loop (thousands of pages)
@@ -613,6 +622,7 @@ export const searchLibraryAdvanced = (
           snippet: makeSnippet(e.text, acc.firstPos >= 0 ? acc.firstPos : 0, 1),
           at: e.at,
           terms: highlight,
+          exactTerms: exactHighlight,
         },
       });
     }
@@ -647,6 +657,7 @@ export const searchLibraryAdvanced = (
               '(not read yet)',
             at: 0,
             terms: highlight,
+            exactTerms: exactHighlight,
           },
         });
       }
@@ -673,6 +684,7 @@ export const searchLibraryAdvanced = (
             snippet: '(document name)',
             at: 0,
             terms: highlight,
+            exactTerms: exactHighlight,
           },
         });
       }

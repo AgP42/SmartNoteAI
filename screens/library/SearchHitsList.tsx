@@ -67,7 +67,7 @@ function SearchHitsList({
               {h.name} · p.{h.page + 1}
             </Text>
             <Text style={styles.pageTileText} numberOfLines={2}>
-              {highlightSnippet(h.snippet, h.terms, styles.b)}
+              {highlightSnippet(h.snippet, h.terms, styles.b, h.exactTerms)}
             </Text>
           </TouchableOpacity>
           {/* v0.53 (user request): same explicit duo as the floating

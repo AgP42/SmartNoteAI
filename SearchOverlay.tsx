@@ -79,7 +79,7 @@ export default function SearchOverlay({
   agents,
   onAddNoteToChat,
 }: Props): React.JSX.Element {
-  const {hits, active, interp, truncated, zeroHint} = useSmartSearch(query);
+  const {hits, active, interp, truncated, busy, zeroHint} = useSmartSearch(query);
   const [open, setOpen] = useState<SearchHit | null>(null);
   const [full, setFull] = useState<string>('');
   // Transient confirmation after an "Add to Agent" (no colour on e-ink —
@@ -342,6 +342,7 @@ export default function SearchOverlay({
           <View style={styles.interpRow}>
             <Text style={[styles.interp, xs]} numberOfLines={2}>
               → {interp}
+              {busy ? '   ⏳ searching…' : ''}
             </Text>
           </View>
           {flash.length > 0 ? (
@@ -349,7 +350,11 @@ export default function SearchOverlay({
           ) : null}
           {hits.length === 0 ? (
             <Text style={[styles.hint, sm, styles.hintPad]}>
-              {zeroHint.length > 0 ? `No match. ${zeroHint}` : 'No match.'}
+              {busy
+                ? '⏳ searching…'
+                : zeroHint.length > 0
+                ? `No match. ${zeroHint}`
+                : 'No match.'}
             </Text>
           ) : (
             <ScrollView style={styles.list} contentContainerStyle={styles.listPad}>
@@ -367,7 +372,7 @@ export default function SearchOverlay({
                       {h.name} · p.{h.page + 1}
                     </Text>
                     <Text style={[styles.snippet, sm]} numberOfLines={3}>
-                      {highlightSnippet(h.snippet, h.terms, styles.hl)}
+                      {highlightSnippet(h.snippet, h.terms, styles.hl, h.exactTerms)}
                     </Text>
                   </TouchableOpacity>
                   <View style={styles.rowBtns}>

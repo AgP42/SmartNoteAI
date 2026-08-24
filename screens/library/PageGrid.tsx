@@ -191,6 +191,7 @@ function PageGrid({
                         hitByPage.get(t.page)!.snippet,
                         hitByPage.get(t.page)!.terms,
                         styles.b,
+                        hitByPage.get(t.page)!.exactTerms,
                       )
                     : t.src !== null
                     ? t.snippet.length > 0

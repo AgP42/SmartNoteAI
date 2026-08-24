@@ -2772,8 +2772,22 @@ function LibraryScreen({
         <Text style={[styles.section, sf]}>Search</Text>
         <SearchControls
           scale={scale}
+          btnScale={btnScale}
           onResults={(h, a) => {
-            setSearchHits(h);
+            // Identical results (same pages, same snippets) skip the state
+            // update — the 60-row list re-render is the expensive part of
+            // every keystroke on e-ink (v1.0.52 device feedback).
+            setSearchHits(prev =>
+              prev.length === h.length &&
+              prev.every(
+                (x, i) =>
+                  x.path === h[i].path &&
+                  x.page === h[i].page &&
+                  x.snippet === h[i].snippet,
+              )
+                ? prev
+                : h,
+            );
             setSearchActive(a);
           }}
         />

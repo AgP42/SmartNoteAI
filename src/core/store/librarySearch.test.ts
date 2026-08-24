@@ -552,3 +552,17 @@ describe('search-v2 C: scopePath (in-document search)', () => {
     expect(r.map(h => [h.path, h.page])).toEqual([['/Note/A.note', 5]]);
   });
 });
+
+describe('search-v2: exactTerms carry the whole-word highlight targets', () => {
+  it('word targets land in exactTerms, not terms (no substring bolding)', () => {
+    const s = emptyStore();
+    upsertPage(s, '/n.note', 0, entry('Migration SAP, échange ASAP'), 1);
+    const r = searchLibraryAdvanced(s, [
+      {type: 'word', value: 'SAP'},
+      {type: 'contains', value: 'migration'},
+    ]);
+    expect(r).toHaveLength(1);
+    expect(r[0].terms).toEqual(['migration']);
+    expect(r[0].exactTerms).toEqual(['sap']);
+  });
+});

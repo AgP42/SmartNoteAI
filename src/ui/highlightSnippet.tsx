@@ -1,6 +1,11 @@
 // Bold the query terms inside a search-hit snippet (accent-insensitive).
 // Pure — moved out of SearchControls (UI refactor Lot 2, 2026-08-03) so
 // row components can import it without dragging the search state chain.
+//
+// search-v2 (device feedback 2026-08-24): `exactTerms` are the whole-word
+// (=) targets — they bold a token only when the WHOLE token matches, so
+// "=SAP" no longer bolds the ASAP inside a matching page's snippet (that
+// substring bolding read as "the search matched ASAP").
 import React from 'react';
 import {Text} from 'react-native';
 
@@ -11,11 +16,15 @@ export function highlightSnippet(
   snippet: string,
   terms: string[],
   boldStyle: object,
+  exactTerms?: string[],
 ): React.ReactNode {
   const words = new Set(
     terms.flatMap(t => deacc(t).split(/\s+/)).filter(w => w.length >= 2),
   );
-  if (words.size === 0) {
+  const exact = new Set(
+    (exactTerms ?? []).map(t => deacc(t).trim()).filter(w => w.length >= 2),
+  );
+  if (words.size === 0 && exact.size === 0) {
     return snippet;
   }
   // Split keeping the separators so spacing/punctuation is preserved.
@@ -25,7 +34,9 @@ export function highlightSnippet(
   const parts = snippet.split(/(\s+)/);
   return parts.map((tok, i) => {
     const bare = deacc(tok.replace(/[^\p{L}\p{N}]/gu, ''));
-    const hit = bare.length >= 2 && wordList.some(w => bare.includes(w));
+    const hit =
+      bare.length >= 2 &&
+      (wordList.some(w => bare.includes(w)) || exact.has(bare));
     return hit ? (
       <Text key={i} style={boldStyle}>
         {tok}

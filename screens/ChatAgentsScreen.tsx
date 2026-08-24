@@ -369,6 +369,14 @@ function ChatAgentsScreen({
   // fell back to standard Chat without saying so). The UI keeps the
   // empty draft; the DISK always gets a real name.
   const lastNames = useRef(new Map<string, string>());
+  // v1.0.52 (user: "le A revient toujours, la 1ère lettre est increvable"):
+  // the NAME field needs a LOCAL DRAFT. The settings SUBSCRIPTION above
+  // ("purely a DISPLAY sync") re-mirrors the DISK truth after every write
+  // — and for the name the disk deliberately differs from the draft (it
+  // gets lastNames/'Agent' instead of empty), so each keystroke's write
+  // notification stomped the emptied field right back to its last letter.
+  // While the field is focused the draft shadows a.name; blur drops it.
+  const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
   useEffect(() => {
     for (const a of agents) {
       if (a.name.trim().length > 0) {
@@ -961,10 +969,21 @@ function ChatAgentsScreen({
       <>
         <TextInput
           style={[styles.input]}
-          value={a.name}
-          onChangeText={t => upd(a.id, {name: t})}
+          value={nameDrafts[a.id] ?? a.name}
+          onChangeText={t => {
+            // Draft first (synchronous — the field never fights the async
+            // write queue), then the queued disk write.
+            setNameDrafts(d => ({...d, [a.id]: t}));
+            upd(a.id, {name: t});
+          }}
           placeholder="Agent name"
           onFocus={scrollToFocused}
+          onBlur={() =>
+            setNameDrafts(d => {
+              const {[a.id]: _dropped, ...rest} = d;
+              return rest;
+            })
+          }
         />
         <View style={local.iconGrid}>
           {AGENT_ICONS.map(ic => {
