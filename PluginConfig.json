@@ -7,5 +7,11 @@
   "pluginID": "qzv0bazughqxhbph",
   "pluginKey": "SmartNoteAI",
   "jsMainPath": "index",
-  "author": "AgP42"
+  "author": "AgP42",
+  "uses-permissions": [
+    "plugin.permission.FILE:READ",
+    "plugin.permission.FILE:WRITE",
+    "plugin.permission.FILE:DELETE",
+    "plugin.permission.INTERNET"
+  ]
 }

@@ -24,6 +24,7 @@ import {
 import {
   DeviceEventEmitter,
   Image,
+  Keyboard,
   NativeModules,
   ScrollView,
   StyleSheet,
@@ -32,7 +33,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import {PluginManager} from 'sn-plugin-lib';
+import {PluginCommAPI, PluginFileAPI, PluginManager} from 'sn-plugin-lib';
 
 import {DEFAULT_MODEL} from './src/core/config/keyFile';
 import {sendChat} from './src/core/model/mistral';
@@ -67,6 +68,8 @@ import {
   type ConnectorTool,
 } from './src/core/model/conversations';
 import {fetchAdapter} from './src/native/fetchAdapter';
+import {sleepHybrid} from './src/native/nativeSleep';
+import {wakePdfInk} from './src/native/wakePdfInk';
 import {captureCurrent} from './src/native/capture';
 import {captureBridge} from './src/native/captureBridge';
 import SearchOverlay, {ctxKeyOf} from './SearchOverlay';
@@ -152,7 +155,16 @@ const {SmartNoteAiOverlay} = NativeModules;
 // for the keyboard, so we flip it focusable on touch-DOWN (before RN
 // tries to focus, else the tap can't focus a non-focusable window) and
 // back on blur. Best-effort: a missing method (old binary) is a no-op.
-const setPanelFocusable = (focusable: boolean): void => {
+//
+// Blur alone is not enough: a touch that becomes a scroll never focuses the
+// box (so no blur ever comes), and hiding the keyboard with its own key
+// leaves the box focused (Android keeps the focus). Either way the window
+// stayed focusable at rest and the 2-finger lasso died. So every time focus
+// is switched on, look again shortly after: if no box is focused by then,
+// switch it off. The wait is sleepHybrid, which still ends while the
+// overlay is up and RN's own timers are frozen. Hiding the keyboard is
+// handled in ChatPanel (it blurs the box).
+const nativeFocusable = (focusable: boolean): void => {
   try {
     (
       SmartNoteAiOverlay as {setPanelFocusable?: (f: boolean) => void}
@@ -160,6 +172,22 @@ const setPanelFocusable = (focusable: boolean): void => {
   } catch {
     // best-effort
   }
+};
+let focusCheck = 0;
+const setPanelFocusable = (focusable: boolean): void => {
+  const mine = ++focusCheck;
+  nativeFocusable(focusable);
+  if (!focusable) {
+    return;
+  }
+  sleepHybrid(1500)
+    .then(() => {
+      if (mine === focusCheck && !TextInput.State.currentlyFocusedInput()) {
+        focusCheck++;
+        nativeFocusable(false);
+      }
+    })
+    .catch(() => {});
 };
 // v0.81: compact model id for the brain dropdown ("mistral-medium-latest"
 // → "medium"). Same rule as door 3's shortModel.
@@ -277,6 +305,39 @@ export default function ChatPanel({
       setPanelFocusable(false);
     }
   }, [collapsed]);
+  // The keyboard's own hide key leaves the box focused, and so the window
+  // focusable: blur the box, which hands the focus back (onBlur).
+  React.useEffect(() => {
+    const sub = Keyboard.addListener('keyboardDidHide', () => {
+      const box = TextInput.State.currentlyFocusedInput();
+      if (box) {
+        box.blur();
+      }
+      setPanelFocusable(false);
+      // On a PDF the page takes no ink after the keyboard has been up
+      // (firmware bug, see wakePdfInk); reopening the file fixes that.
+      sleepHybrid(500)
+        .then(() =>
+          wakePdfInk({
+            getCurrentFilePath: () => PluginCommAPI.getCurrentFilePath(),
+            getCurrentPageNum: () => PluginCommAPI.getCurrentPageNum(),
+            openFile: async (path, page) => {
+              const r = await PluginFileAPI.openFile(path, page);
+              if ((r as {success?: unknown})?.success === false) {
+                console.warn(
+                  '[SmartNoteAI.ink]',
+                  'reopen refused',
+                  JSON.stringify(r),
+                );
+              }
+              return r;
+            },
+          }),
+        )
+        .catch(() => {});
+    });
+    return () => sub.remove();
+  }, []);
 
   // v0.54: the Chat/Search tabs are gone — ONE input field, two exits.
   // 🔍 arms the search mode (live results overlay over the conversation
