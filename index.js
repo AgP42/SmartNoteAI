@@ -140,7 +140,7 @@ try {
   }
 })();
 
-PluginManager.registerButtonListener({
+const buttonHandlers = {
   onButtonPress(event) {
     if (!event) {
       return;
@@ -181,6 +181,50 @@ PluginManager.registerButtonListener({
       );
       openMenuOverlay();
     }
+  },
+};
+
+// Since sn-plugin-lib 0.1.63 the tablet enforces plugin permissions: the
+// ones declared in PluginConfig.json are asked for on the first press (the
+// user can allow them for good). Without them the SDK's file calls are
+// refused with code 1503, e.g. PluginFileAPI.openFile.
+const NEEDED_PERMISSIONS = [
+  'plugin.permission.FILE:READ',
+  'plugin.permission.FILE:WRITE',
+  'plugin.permission.FILE:DELETE',
+  'plugin.permission.INTERNET',
+];
+const permissionsGranted = async () => {
+  for (const p of NEEDED_PERMISSIONS) {
+    if ((await PluginManager.hasPermission(p)) === 1) {
+      continue;
+    }
+    const r = await PluginManager.requestPermission(p);
+    if (r !== 1 && r !== 2) {
+      return false;
+    }
+  }
+  return true;
+};
+
+PluginManager.registerButtonListener({
+  onButtonPress(event) {
+    permissionsGranted()
+      .catch(() => false)
+      .then(ok => {
+        if (ok) {
+          buttonHandlers.onButtonPress(event);
+          return;
+        }
+        try {
+          ToastAndroid.show(
+            'SmartNote AI needs file and internet permission to work.',
+            ToastAndroid.LONG,
+          );
+        } catch (e) {
+          // toast best-effort
+        }
+      });
   },
 });
 
