@@ -33,7 +33,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import {PluginManager} from 'sn-plugin-lib';
+import {PluginCommAPI, PluginFileAPI, PluginManager} from 'sn-plugin-lib';
 
 import {DEFAULT_MODEL} from './src/core/config/keyFile';
 import {sendChat} from './src/core/model/mistral';
@@ -69,6 +69,7 @@ import {
 } from './src/core/model/conversations';
 import {fetchAdapter} from './src/native/fetchAdapter';
 import {sleepHybrid} from './src/native/nativeSleep';
+import {wakePdfInk} from './src/native/wakePdfInk';
 import {captureCurrent} from './src/native/capture';
 import {captureBridge} from './src/native/captureBridge';
 import SearchOverlay, {ctxKeyOf} from './SearchOverlay';
@@ -313,6 +314,27 @@ export default function ChatPanel({
         box.blur();
       }
       setPanelFocusable(false);
+      // On a PDF the page takes no ink after the keyboard has been up
+      // (firmware bug, see wakePdfInk); reopening the file fixes that.
+      sleepHybrid(500)
+        .then(() =>
+          wakePdfInk({
+            getCurrentFilePath: () => PluginCommAPI.getCurrentFilePath(),
+            getCurrentPageNum: () => PluginCommAPI.getCurrentPageNum(),
+            openFile: async (path, page) => {
+              const r = await PluginFileAPI.openFile(path, page);
+              if ((r as {success?: unknown})?.success === false) {
+                console.warn(
+                  '[SmartNoteAI.ink]',
+                  'reopen refused',
+                  JSON.stringify(r),
+                );
+              }
+              return r;
+            },
+          }),
+        )
+        .catch(() => {});
     });
     return () => sub.remove();
   }, []);
